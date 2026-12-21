@@ -1375,6 +1375,13 @@ class State:
         row = self._conn.execute("SELECT * FROM clones WHERE repo = ?", (repo,)).fetchone()
         return None if row is None else dict(row)
 
+    def clones_with_common_dir(self) -> list[dict[str, Any]]:
+        """The ``clones`` rows (repo, path, common_dir) that have a recorded common git dir."""
+        rows = self._conn.execute(
+            "SELECT repo, path, common_dir FROM clones WHERE common_dir IS NOT NULL ORDER BY repo"
+        ).fetchall()
+        return [dict(r) for r in rows]
+
     def put_clone(self, repo: str, **fields: str | None) -> None:
         """Insert or update the repo's row; only the columns given are written.
 
