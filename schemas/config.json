@@ -356,7 +356,20 @@
       "additionalProperties": {
         "$ref": "#/$defs/repo_config"
       },
-      "default": {}
+      "default": {},
+      "allOf": [
+        {
+          "patternProperties": {
+            "^(?!local/)": {
+              "properties": {
+                "remote": {
+                  "type": "string"
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "hooks": {
       "type": "object",
@@ -614,9 +627,18 @@
           "description": "Overrides the host's template; may be a file:// URL or a path."
         },
         "remote": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[A-Za-z0-9._-]+$",
-          "default": "origin"
+          "default": "origin",
+          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id (interface: Local mode, No remote)."
+        },
+        "local_mode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Worktrees are removable only when contained in the local base branch (interface: Local mode)."
         },
         "worktree_root": {
           "oneOf": [
@@ -744,7 +766,47 @@
         }
       },
       "additionalProperties": false,
-      "required": []
+      "required": [],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "remote": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "remote"
+            ]
+          },
+          "then": {
+            "required": [
+              "local_mode",
+              "clone",
+              "base"
+            ],
+            "properties": {
+              "local_mode": {
+                "const": true
+              },
+              "clone": {
+                "type": "string"
+              },
+              "base": {
+                "type": "string"
+              },
+              "clone_url": {
+                "type": "null"
+              },
+              "auto_clone": {
+                "not": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "repo_id": {
       "type": "string",
