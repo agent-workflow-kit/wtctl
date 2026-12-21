@@ -29,6 +29,7 @@ from . import (
     fsafe,
     fsafe_child,
     hooks,
+    idlewait,
     linkcheck,
     reconcile_probe,
     removal_content,
@@ -62,6 +63,7 @@ class Options:
     force: bool
     override_escalation: bool
     hook_flags: dict[str, list[str]]
+    wait_idle: int = 0  # seconds
 
 
 def _escape(text: str) -> str:
@@ -112,6 +114,7 @@ class Remover:
         self.merged_verified = False
         self.step6: dict[str, set[str]] = {}
         self.flipped = False  # this command moved the record to `partial`
+        self.idle = idlewait.IdleWait(ctx, opts.wait_idle)
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -133,13 +136,7 @@ class Remover:
         return rec
 
     def _locked(self, rec: Record) -> Result:
-        self.rec = rec
-        if rec["admin_dir"] is None and rec["state"] != "creating":
-            raise self._refuse("main_worktree", f"{rec['path']} is the clone's main worktree")
-        if rec["state"] not in ("active", "partial"):
-            raise self._refuse("unlinked", f"{rec['id']} is {rec['state']}, not active")
-        if not rec["owned"] or rec["state"] == "partial":
-            self.ctx.require_human()
+        self._resolved(rec)
         self.settings = self.config.repo(rec["repo"])
         self._status(rec)
         if rec["state"] == "partial" and rec["dir_id"] is None:
@@ -149,6 +146,16 @@ class Remover:
             rec = self.rec = rebound
             self._status(rec)
         return self._normal(rec)
+
+    def _resolved(self, rec: Record) -> None:
+        """Step 1: what the record itself refuses."""
+        self.rec = rec
+        if rec["admin_dir"] is None and rec["state"] != "creating":
+            raise self._refuse("main_worktree", f"{rec['path']} is the clone's main worktree")
+        if rec["state"] not in ("active", "partial"):
+            raise self._refuse("unlinked", f"{rec['id']} is {rec['state']}, not active")
+        if not rec["owned"] or rec["state"] == "partial":
+            self.ctx.require_human()
 
     def _status(self, rec: Record) -> None:
         self.st = Status(self.ctx, rec)
@@ -247,7 +254,22 @@ class Remover:
 
     # -- the normal flow ----------------------------------------------------------------------
 
+    def _await_located(self, rec: Record) -> Record:
+        """``--wait-idle``: wait for a worktree that passes integrity, then read the record again,
+        so every step from 2 on runs on what is there after the wait."""
+        if not self.idle.pending or rec["dir_id"] is None:
+            return rec
+        _, links = removal_integrity.integrity_check(self.state, rec, self.git)
+        if links is None:
+            return rec
+        self.idle.wait(rec, self._check_lease)
+        fresh = self._fresh()
+        self._resolved(fresh)
+        self._status(fresh)
+        return fresh
+
     def _normal(self, rec: Record) -> Result:
+        rec = self._await_located(rec)
         st = self.st
         if rec["state"] == "partial" and rec["dir_id"] is not None:
             check, links = removal_integrity.integrity_check(self.state, rec, self.git)
@@ -518,6 +540,7 @@ class Remover:
 
     def _delete_normal(self) -> Result:
         rec = self.rec
+        self.idle.wait(rec, self._check_lease)  # before the clone lease: it is never held waiting
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             st9 = self._recheck()
             rec = st9.record
@@ -662,6 +685,14 @@ class Remover:
 
     def _finish_partial(self, rec: Record) -> Result:
         """A ``partial`` record whose pointers are gone: no git, no content checks."""
+        if self.idle.pending:
+            probe = Status(self.ctx, rec)
+            probe.partial_worktree_unlinked()
+            if probe.checks.get("integrity", {}).get("status") == "pass":
+                self.idle.wait(rec, self._check_lease)
+                rec = self._fresh()
+                self._resolved(rec)
+                self._status(rec)
         st = self.st
         st.partial_worktree_unlinked()
         if st.checks.get("integrity", {}).get("status") != "pass":

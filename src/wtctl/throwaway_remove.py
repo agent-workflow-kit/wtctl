@@ -18,7 +18,7 @@ import dataclasses
 import os
 from typing import Any
 
-from . import audit, fsafe, fsafe_child, hooks, removal_delete, removalfs
+from . import audit, fsafe, fsafe_child, hooks, idlewait, removal_delete, removalfs
 from .context import Context, Result
 from .errors import WtctlError
 from .record_view import record_object
@@ -32,6 +32,7 @@ IN_PROGRESS = "removal in progress: if this record is still partial, the removal
 class RemoveOptions:
     hook_flags: dict[str, list[str]]
     override_escalation: bool
+    wait_idle: int = 0  # seconds
 
 
 def _escape(text: str) -> str:
@@ -73,6 +74,7 @@ class ThrowawayRemover:
         self.rec = rec
         if rec["state"] not in ("active", "partial"):
             raise self._refuse("unlinked", f"{self.rid} is {rec['state']}, not active")
+        rec = self._await_located(rec)
         self._in_use(rec)
         self._pre_hooks(rec)
         rec = self._fresh()
@@ -105,6 +107,18 @@ class ThrowawayRemover:
             self._set_last_error(rec, "deleted; the record could not be marked removed")
             raise
         return self._finish(removed, "removed")
+
+    def _await_located(self, rec: Record) -> Record:
+        """``--wait-idle``: wait once, for a directory that is verifiably the throwaway, before
+        the first in-use check."""
+        wait = idlewait.IdleWait(self.ctx, self.o.wait_idle)
+        if not wait.pending or not idlewait.locatable(self.ctx, rec):
+            return rec
+        wait.wait(rec, self._check_lease)
+        rec = self.rec = self._fresh()
+        if rec["state"] not in ("active", "partial"):
+            raise WtctlError("busy", f"record {self.rid} changed while it was being removed")
+        return rec
 
     # -- state --------------------------------------------------------------------------------
 
