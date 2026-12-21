@@ -52,7 +52,7 @@ wtctl list [--repo <id>] [--label k=v]... [--throwaways | --worktrees] [--older-
 wtctl show <id|path>
 wtctl status <id|path> [--merged-head SHA] [--holder H]
 wtctl browse [--repo <id>] [--label k=v]... [--throwaways | --worktrees] [--older-than D] [--state S]... [--all]
-wtctl remove <id|path> [--merged-head SHA] [--keep-branch] [--holder H] [--force] [--yes]
+wtctl remove <id|path> [--merged-head SHA] [--keep-branch] [--holder H] [--force] [--yes] [--wait-idle DURATION]
              [--hook NAME=CMD]... [--override-escalation]
 wtctl bootstrap <id|path> [--copy-env]
 wtctl extract <id|path> [--files-from FILE|-] [--delete-from FILE|-] --dest DIR [--max-size BYTES]
