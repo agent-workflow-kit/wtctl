@@ -174,7 +174,8 @@ class NotAClone(Exception):
 class Verified:
     clone_path: str  # realpath of the clone directory
     common_dir: str  # <clone_path>/.git
-    fetch_url: str  # fetch form (ssh user kept), normalizes to the repo id, unchanged by ls-remote
+    fetch_url: str | None  # fetch form (ssh user kept), normalizes to the repo id, unchanged by
+    # ls-remote; None for a repo with no remote
     common_id: str  # "<dev>:<ino>" of the common dir, from a no-follow open
     object_format: str  # "sha1" or "sha256"
 
@@ -268,7 +269,7 @@ def verify_clone(
     path: str,
     repo_id: str,
     *,
-    remote: str,
+    remote: str | None,
     clone_url: str | None,
     allow_includes: bool = True,
 ) -> Verified:
@@ -282,6 +283,10 @@ def verify_clone(
     The raw URL (it may hold a password) is never passed to git as an argument.
 
     ``allow_includes`` false (discovery) refuses a clone whose config mentions include.
+
+    With ``remote`` None (a repo configured ``remote: null``) there is no URL to verify: the
+    layout, the object format and the identity checks apply and any remote the clone has is
+    ignored; ``fetch_url`` is None.
     """
     real = os.path.realpath(path)
     if "\n" in real or "\0" in real:
@@ -315,6 +320,25 @@ def verify_clone(
                 raise
             raise NotAClone(f"cannot read the clone's config: {exc.message}"[:300]) from exc
 
+    stripped: str | None = None
+    if remote is not None:
+        stripped = _check_remote(run, remote, repo_id, clone_url)
+    else:
+        probe = run(["rev-parse", "--git-dir"])
+        if probe.returncode != 0:
+            raise NotAClone("not a usable git repository")
+    fmt = run(["config", "--no-includes", "--get", "extensions.objectformat"])
+    object_format = fmt.out.strip().lower() if fmt.returncode == 0 else "sha1"
+    # The directory must still be the one examined, and the identity comes from an opened fd.
+    opened = open_checked()
+    after = _lstat_gitdir(gitdir)
+    if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino):
+        raise NotAClone("the clone changed while it was being verified")
+    return Verified(real, gitdir, stripped, identity_str(opened), object_format)
+
+
+def _check_remote(run: Any, remote: str, repo_id: str, clone_url: str | None) -> str:
+    """The URL checks of :func:`verify_clone`; returns the fetch form of the remote's URL."""
     r = run(["config", "--no-includes", "-z", "--get-all", f"remote.{remote}.url"])
     if r.returncode == 1:
         raise NotAClone(f"the clone has no remote {remote!r}", "no_remote")
@@ -352,14 +376,7 @@ def verify_clone(
     g = run(["ls-remote", "--get-url", stripped])
     if g.returncode != 0 or g.out.rstrip("\n") != stripped:
         raise NotAClone(f"the URL of remote {remote!r} is rewritten by git config (insteadOf)")
-    fmt = run(["config", "--no-includes", "--get", "extensions.objectformat"])
-    object_format = fmt.out.strip().lower() if fmt.returncode == 0 else "sha1"
-    # The directory must still be the one examined, and the identity comes from an opened fd.
-    opened = open_checked()
-    after = _lstat_gitdir(gitdir)
-    if (after.st_dev, after.st_ino) != (opened.st_dev, opened.st_ino):
-        raise NotAClone("the clone changed while it was being verified")
-    return Verified(real, gitdir, stripped, identity_str(opened), object_format)
+    return stripped
 
 
 # --------------------------------------------------------------------------------------------
@@ -373,7 +390,7 @@ class Resolution:
     clone_path: str
     common_dir: str
     source: str  # "config" | "discovered" | "cloned"
-    fetch_url: str
+    fetch_url: str | None  # None for a repo with no remote
     default_branch: str | None
     object_format: str
     common_id: str  # the common dir's current identity
@@ -455,7 +472,7 @@ class Resolver:
     def _verify(self, path: str, repo_id: str, *, allow_includes: bool = True) -> Verified:
         s = self.config.repo(repo_id)
         return verify_clone(
-            self.git, path, repo_id, remote=s.require_remote(), clone_url=s.clone_url,
+            self.git, path, repo_id, remote=s.remote, clone_url=s.clone_url,
             allow_includes=allow_includes,
         )  # fmt: skip
 
@@ -587,8 +604,13 @@ class Resolver:
         """
         urls.validate_repo_id(repo_id)
         settings = self.config.repo(repo_id)
-        # before anything: no URL may ever be built from the id of a repo with no remote
-        settings.require_remote()
+        if settings.remote is None:
+            # no URL exists to verify a recorded or discovered clone against: only the
+            # configured directory counts (config validation requires `clone`)
+            if not settings.clone:
+                raise WtctlError("config_invalid", f"repos.{repo_id} has remote: null but no clone")
+            res = self._from_config(repo_id)
+            return res, res is None
         if settings.clone:
             res = self._from_config(repo_id)
             return res, res is None
@@ -601,6 +623,8 @@ class Resolver:
         if res is not None:
             return res
         settings = self.config.repo(repo_id)
+        if settings.remote is None:  # never cloned: there is nothing to clone from
+            raise self._no_remote_missing(repo_id)
         if settings.auto_clone if auto_clone is None else auto_clone:
             res = self.clone(repo_id)
             res.warnings.extend(self.notes)
@@ -609,6 +633,15 @@ class Resolver:
         raise WtctlError("not_found", f"no clone of {repo_id} found{note}; {NOT_FOUND_HINT}")
 
     # -- cloning --------------------------------------------------------------------------
+
+    def _no_remote_missing(self, repo_id: str) -> WtctlError:
+        configured = self.config.repo(repo_id).clone
+        return WtctlError(
+            "not_found",
+            f"the clone of {repo_id} ({configured}) does not exist and a repo with no remote "
+            f"cannot be cloned; create the repository there (git init) or fix "
+            f"repos.{repo_id}.clone",
+        )
 
     def clone_url(self, repo_id: str) -> str:
         """The URL to clone from: ``repos.<id>.clone_url``, else ``hosts.<host>.clone_url``.
@@ -671,6 +704,11 @@ class Resolver:
         on any failure and a leftover one (a crash) is never reused.
         """
         urls.validate_repo_id(repo_id)
+        if self.config.repo(repo_id).remote is None:
+            res, _missing = self.find(repo_id)
+            if res is None:
+                raise self._no_remote_missing(repo_id)
+            return res
         url = self.clone_url(repo_id)
         dest = self.dest_path(repo_id)
         if "\n" in dest or "\0" in dest:
@@ -767,7 +805,8 @@ class Resolver:
         # The parent must still be the directory that was opened without following links.
         if not os.path.samestat(os.fstat(pfd), os.stat(ppath)):
             raise WtctlError("clone_failed", f"{ppath} changed while cloning")
-        remote = self.config.repo(repo_id).require_remote()
+        remote = self.config.repo(repo_id).remote
+        assert remote is not None  # clone() refuses a repo with no remote first
         auth = self._auth(url)
         with private_dir() as p:
             r = run_network_git(

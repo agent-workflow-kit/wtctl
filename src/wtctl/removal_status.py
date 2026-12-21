@@ -27,7 +27,7 @@ from . import (
     repobaseline,
 )
 from .context import Context
-from .errors import WtctlError
+from .errors import UsageError, WtctlError
 from .gitsetup import open_git, with_filters
 from .hardgit import FETCH_CAUSES
 from .mirror import Mirror, Tips
@@ -489,10 +489,26 @@ class Status:
         }
 
 
+def require_removal_supported(config: Any, record: dict[str, Any]) -> None:
+    """Refuse a worktree of a repo configured ``remote: null``, whatever ``--force`` says.
+
+    Such a repo has no remote, so the pushed test cannot apply, and the containment test of local
+    mode is not implemented yet: nothing may be removed on the strength of a test that cannot
+    run. A refusal here changes nothing.
+    """
+    # TODO(#120): remove this guard when removal checks containment in the local base.
+    if record["object_type"] == "worktree" and config.repo(record["repo"]).remote is None:
+        raise UsageError(
+            f"repos.{record['repo']} has no remote (remote: null): status and removal of its "
+            "worktrees need the local-base containment check, which is not implemented yet"
+        )
+
+
 def build(
     ctx: Context, record: dict[str, Any], *, merged_head: str | None, holder: str | None
 ) -> dict[str, Any]:
     """The ``status`` object of ``record`` (docs/interface.md, ``status``)."""
+    require_removal_supported(ctx.config, record)
     st = Status(ctx, record)
     if record["object_type"] == "throwaway":
         st.throwaway()
@@ -501,4 +517,4 @@ def build(
     return st.result()
 
 
-__all__ = ["Status", "build"]
+__all__ = ["Status", "build", "require_removal_supported"]

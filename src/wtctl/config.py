@@ -35,7 +35,7 @@ from pydantic import (
 )
 
 from .actor import sanitize_user
-from .errors import UsageError, WtctlError
+from .errors import WtctlError
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_YAML_DEPTH = 64
@@ -260,16 +260,6 @@ class RepoSettings:
     bootstrap: RepoBootstrap
     disposable: list[str]
     allow_filters: list[str]
-
-    def require_remote(self) -> str:
-        """The remote's name; a usage error for a repo configured with ``remote: null``."""
-        # TODO(#119): clone resolution, create, adopt and throwaways without a remote.
-        if self.remote is None:
-            raise UsageError(
-                f"repos.{self.repo_id} has no remote (remote: null): "
-                "this command does not support such a repo yet"
-            )
-        return self.remote
 
 
 class Config(_Model):

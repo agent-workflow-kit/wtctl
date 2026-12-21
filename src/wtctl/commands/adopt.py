@@ -284,7 +284,43 @@ class Adopter:
 
     def _derive_repo(self, common: str) -> str:
         """``--repo`` default: the repo id the URL of the clone's ``origin`` remote normalizes to
-        (a configured ``clone_url`` that matches also identifies one)."""
+        (a configured ``clone_url`` that matches also identifies one). A configured
+        ``remote: null`` repo whose ``clone`` is this clone identifies it too (Local mode >
+        Reconcile and adopt); several are ambiguous, and so is one that disagrees with a
+        remote that names another repo."""
+        local = self._local_candidates(common)
+        if len(local) > 1:
+            raise WtctlError(
+                "remote_mismatch",
+                f"several repos with no remote use this clone ({', '.join(local)}); pass --repo",
+            )
+        if local:
+            try:
+                other = self._derive_from_origin(common)
+            except WtctlError:
+                return local[0]
+            if other != local[0]:
+                raise WtctlError(
+                    "remote_mismatch",
+                    f"the clone's origin remote names {other}, not {local[0]}; pass --repo",
+                )
+            return local[0]
+        return self._derive_from_origin(common)
+
+    def _local_candidates(self, common: str) -> list[str]:
+        real = os.path.realpath(common)
+        out: list[str] = []
+        for rid in sorted(self.config.repos):
+            s = self.config.repo(rid)
+            if (
+                s.remote is None
+                and s.clone
+                and os.path.realpath(os.path.join(s.clone, ".git")) == real
+            ):
+                out.append(rid)
+        return out
+
+    def _derive_from_origin(self, common: str) -> str:
         r = self.git.run(
             ["config", "--no-includes", "-z", "--get-all", "remote.origin.url"],
             git_dir=common,
@@ -388,7 +424,7 @@ class Adopter:
             "created_branch": False,
             "head_at_create": info.head,
             "fetch_url": res.fetch_url,
-            "remote": settings.require_remote(),
+            "remote": settings.remote,
             "reflog_start_ts": state.timestamp(),
             "reflog_start_sha": info.reflog_start_sha,
             "baseline_digest": baseline.digest,

@@ -138,6 +138,7 @@ class Remover:
         return rec
 
     def _locked(self, rec: Record) -> Result:
+        removal_status.require_removal_supported(self.config, rec)
         self._resolved(rec)
         self.settings = self.config.repo(rec["repo"])
         self._status(rec)

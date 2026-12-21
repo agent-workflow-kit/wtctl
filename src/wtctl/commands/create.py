@@ -239,26 +239,33 @@ class Creator:
         again.require_anchor()
         # 4. the record id (a vetoed create burns it)
         self.rid = self.state.preview_id() if self.dry else self.state.allocate_id()
-        mirror = Mirror(
-            git=self.git,
-            cfg=self.config,
-            state=self.state,
-            gateway=self.ctx.gateway,
-            repo=o.repo,
-            clone_path=res.clone_path,
-            common_dir=res.common_dir,
-            fetch_url=res.fetch_url,
-            environ=os.environ,
-            warn=self.warnings.append,
+        # a repo with no remote has no mirror and no network git (Local mode > No remote)
+        mirror = (
+            None
+            if self.settings.remote is None
+            else Mirror(
+                git=self.git,
+                cfg=self.config,
+                state=self.state,
+                gateway=self.ctx.gateway,
+                repo=o.repo,
+                clone_path=res.clone_path,
+                common_dir=res.common_dir,
+                fetch_url=str(res.fetch_url),
+                environ=os.environ,
+                warn=self.warnings.append,
+            )
         )
-        self.mirror = mirror
+        self.mirror: Mirror | None = mirror
         heads = worktrees.local_heads(self.git, res.common_dir)
         live = self.state.live_records_for_repo(o.repo)
         self.name, self.branch, self.path = self._resolve_names(heads, live)
         # 8. refresh the mirror unless the branch exists locally and no base is needed
         tips: Tips | None = None
         needs_base = o.base is not None or o.ref is not None
-        if not (o.branch is not None and f"refs/heads/{o.branch}" in heads and not needs_base):
+        if mirror is not None and not (
+            o.branch is not None and f"refs/heads/{o.branch}" in heads and not needs_base
+        ):
             tips = mirror.refresh(lease).tips
             if self.settings.local_mode:  # the base is read after the refresh, not before it
                 heads = worktrees.local_heads(self.git, res.common_dir)
@@ -495,8 +502,14 @@ class Creator:
         """A ``--ref`` must be a commit in the clone or in the mirror."""
         if clone_has_commit(self.git, self.res.common_dir, sha):
             return
-        if tips is not None and clone_has_commit(self.git, self.mirror.path, sha):
+        if (
+            tips is not None
+            and self.mirror is not None
+            and clone_has_commit(self.git, self.mirror.path, sha)
+        ):
             return
+        if self.mirror is None:
+            raise WtctlError("ref_not_found", f"commit {sha} is not in the clone")
         raise WtctlError("ref_not_found", f"commit {sha} is neither in the clone nor in the mirror")
 
     def _classify(self, heads: dict[str, str], tips: Tips | None, live: list[Record]) -> Plan:
@@ -846,7 +859,7 @@ class Creator:
             "base_sha": plan.base_sha,
             "ref": self.o.ref,
             "fetch_url": res.fetch_url,
-            "remote": self.settings.require_remote(),
+            "remote": self.settings.remote,
         }
         return fields
 
@@ -862,6 +875,8 @@ class Creator:
             start = plan.start
             assert start is not None
             if plan.action != "existing" and not clone_has_commit(self.git, common, start):
+                if self.mirror is None:  # no remote: nothing can supply a missing commit
+                    raise WtctlError("ref_not_found", f"commit {start} is not in the clone")
                 self._transfer(lease, start)
             self._driver_config_check(plan, early=False)
             if plan.created_branch:
@@ -872,9 +887,9 @@ class Creator:
                     self.git, common, plan.branch, start, lambda: created.append(start)
                 )
             if plan.action == "track":
-                assert plan.branch is not None
+                assert plan.branch is not None and self.settings.remote is not None
                 worktrees.write_upstream(
-                    self.git, common, plan.branch, self.settings.require_remote(), written
+                    self.git, common, plan.branch, self.settings.remote, written
                 )
             spec = AddSpec(
                 self.path,
@@ -1073,7 +1088,7 @@ class Creator:
 
     def _transfer(self, lease: Lease, start: str) -> None:
         cid = self.res.recorded_id
-        assert cid is not None
+        assert cid is not None and self.mirror is not None
         dev, _, ino = cid.partition(":")
         transfer_base(self.mirror, lease, common_id=fsafe.Identity(int(dev), int(ino)), start=start)
 

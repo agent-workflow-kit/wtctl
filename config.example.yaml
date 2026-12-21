@@ -131,7 +131,9 @@ repos: {}
 #       clone: ~/dev/app
 #       clone_url: null          # overrides the host's template
 #       remote: origin           # null: no remote (needs local_mode, clone, base and a local/<name> id)
-#                                # (not yet supported by locate, clone, create or adopt)
+#                                # (locate, clone, create, throwaways, adopt and validate work with
+#                                # it; remove and status refuse its worktrees until local-base
+#                                # containment is implemented)
 #       local_mode: false        # true: create starts from the local base branch; removable only
 #                                # when merged into it (remove and status do not apply that yet)
 #       worktree_root: null
