@@ -167,6 +167,88 @@ def test_a_repo_with_a_remote_is_unaffected(w: NR) -> None:
     assert r.code == 0 and r.json()["fetch_url"] == str(w.remote)
 
 
+def test_a_symlinked_clone_path_resolves(w: NR) -> None:
+    link = w.tmp / "solo-link"
+    link.symlink_to(w.solo)
+    w.solo_cfg["clone"] = str(link)
+    r = w.run("locate", LOCAL)
+    assert r.code == 0, (r.out, r.err)
+    assert Path(r.json()["common_dir"]).resolve() == (w.solo / ".git").resolve()
+    w.made("--name", "viasymlink")
+    w.no_network()
+
+
+def make_nested(w: NR) -> None:
+    sub = w.solo / "sub"
+    sub.mkdir()
+    w.solo_cfg["clone"] = str(sub)  # a directory inside a clone is not a clone
+
+
+def make_git_file(w: NR) -> None:
+    other = w.tmp / "gitfile"
+    other.mkdir()
+    (other / ".git").write_text(f"gitdir: {w.solo / '.git'}\n")
+    w.solo_cfg["clone"] = str(other)
+
+
+def make_git_symlink(w: NR) -> None:
+    other = w.tmp / "gitlink"
+    other.mkdir()
+    (other / ".git").symlink_to(w.solo / ".git")
+    w.solo_cfg["clone"] = str(other)
+
+
+@pytest.mark.parametrize("shape", [make_nested, make_git_file, make_git_symlink])
+def test_a_directory_that_is_not_a_clone_root_is_remote_mismatch(w: NR, shape: Any) -> None:
+    shape(w)
+    for argv in (("locate", LOCAL), ("create", "--repo", LOCAL, "--name", "n")):
+        w.error(w.run(*argv), "remote_mismatch", 12)
+    assert w.count("records") == 0
+    w.no_network()
+
+
+def test_a_sha256_clone_is_refused_by_create_as_for_any_repo(w: NR) -> None:
+    sha = w.tmp / "sha"
+    sha.mkdir()
+    try:
+        w.g(["init", "-q", "-b", "main", "--object-format=sha256"], sha)
+    except Exception:  # noqa: BLE001 - git without sha256 support
+        pytest.skip("git without --object-format=sha256")
+    w.commit("s1", sha)
+    w.solo_cfg["clone"] = str(sha)
+    assert w.run("locate", LOCAL).code == 0
+    err = w.error(w.run("create", "--repo", LOCAL, "--name", "wide"), "create_failed", 12)
+    assert "sha256" in err["message"] and "only sha1" in err["message"]
+    assert w.count("records") == 0
+    w.no_network()
+
+
+def test_create_after_the_clone_directory_was_swapped_creates_nothing(w: NR) -> None:
+    assert w.run("locate", LOCAL).code == 0  # the clone is recorded
+    old = w.solo.with_name("solo-old")
+    w.solo.rename(old)
+    w.solo.mkdir()
+    w.g(["init", "-q", "-b", "main"], w.solo)
+    w.commit("other", w.solo)
+    r = w.run("create", "--repo", LOCAL, "--name", "swapped")
+    assert r.code != 0, (r.out, r.err)
+    assert w.count("records") == 0
+    assert not list(w.tmp.glob("**/swapped"))
+    w.no_network()
+
+
+def test_a_stray_origin_with_pushurl_and_insteadof_changes_nothing(w: NR) -> None:
+    w.g(["remote", "add", "origin", "https://example.test/other/thing.git"], w.solo)
+    w.g(["config", "remote.origin.pushurl", "ssh://example.test/other/thing.git"], w.solo)
+    w.g(["config", "url.https://elsewhere.test/.insteadOf", "https://example.test/"], w.solo)
+    r = w.run("locate", LOCAL)
+    assert r.code == 0 and r.json()["fetch_url"] is None, (r.out, r.err)
+    rec = w.made("--name", "stray")
+    assert rec["remote"] is None and rec["fetch_url"] is None
+    assert not list(w.mirrors.rglob("*.git"))
+    w.no_network()
+
+
 # -- create -----------------------------------------------------------------------------------
 
 
@@ -324,22 +406,50 @@ def test_adopt_identifies_a_repo_without_a_remote_by_its_clone(w: NR) -> None:
     w.no_network()
 
 
-def test_adopt_with_several_repos_on_one_clone_needs_repo(w: NR) -> None:
-    other = {**w.solo_cfg}
+def test_adopt_without_repo_ignores_a_stray_origin_of_the_one_matching_repo(w: NR) -> None:
+    w.g(["remote", "add", "origin", "https://example.test/other/thing.git"], w.solo)
     tree = w.tmp / "mine"
     w.g(["worktree", "add", "-q", "-b", "adb", str(tree)], w.solo)
+    r = w.run("adopt", str(tree), human=True)
+    assert r.code == 0, (r.out, r.err)
+    assert r.json()["record"]["repo"] == LOCAL and r.json()["record"]["remote"] is None
+    w.no_network()
+
+
+def test_adopt_still_reads_origin_when_no_repo_without_a_remote_matches(w: NR) -> None:
+    w.git_runner = None
+    tree = w.tmp / "theirs"
+    w.g(["worktree", "add", "-q", "-b", "adc", str(tree)], w.clone)
+    r = w.run("adopt", str(tree), human=True)
+    assert r.code == 0, (r.out, r.err)
+    assert r.json()["record"]["repo"] == REPO
+
+
+def test_two_repos_without_a_remote_may_not_share_a_clone(w: NR, tmp_path: Path) -> None:
+    twin = {**w.solo_cfg}
     base_config = w.config
 
     def two() -> str:
         path = Path(base_config())
         data = json.loads(path.read_text())
-        data["repos"]["local/twin"] = other
+        data["repos"]["local/twin"] = twin
         path.write_text(json.dumps(data))
         return str(path)
 
     w.config = two  # type: ignore[method-assign]
-    w.error(w.run("adopt", str(tree), human=True), "remote_mismatch", 12)
-    assert w.run("adopt", str(tree), "--repo", "local/twin", human=True).code == 0
+    w.error(w.run("locate", LOCAL), "config_invalid", 2)
+    link = w.tmp / "solo-link"
+    link.symlink_to(w.solo)
+    twin["clone"] = str(link)  # the same directory through a symlink
+    err = w.error(w.run("locate", LOCAL), "config_invalid", 2)
+    assert "local/twin" in err["message"] and LOCAL in err["message"]
+    twin["clone"] = str(w.solo / ".." / "solo")  # and through a dotted path
+    w.error(w.run("locate", LOCAL), "config_invalid", 2)
+    other = w.tmp / "solo-two"
+    other.mkdir()
+    w.g(["init", "-q", "-b", "main"], other)
+    twin["clone"] = str(other)
+    assert w.run("locate", LOCAL).code == 0
 
 
 # -- reconcile --------------------------------------------------------------------------------
@@ -354,4 +464,60 @@ def test_a_moved_clone_of_a_repo_without_a_remote_is_reported_moved(w: NR) -> No
     assert w.kinds(data) == ["moved_clone"]
     assert data["reports"][0]["clone_path"] == str(new)
     assert w.row(rec["id"])["clone_path"] == str(w.solo)  # nothing is re-bound by reconcile
+    w.no_network()
+
+
+# -- a record without a remote whose repo has one now (review round 1, R1 and R2) ---------------
+
+
+def with_a_remote_now(w: NR) -> None:
+    """The repo is reconfigured with a remote after the worktree was made."""
+    w.solo_cfg.update({"remote": "origin", "local_mode": False})
+    w.solo_cfg.pop("base", None)
+
+
+@pytest.mark.parametrize(
+    "argv",
+    [("status",), ("remove", "--dry-run"), ("remove", "--yes"), ("remove", "--force", "--yes")],
+)
+def test_a_record_without_a_remote_is_refused_once_its_repo_has_one(
+    w: NR, argv: tuple[str, ...]
+) -> None:
+    rec = w.made("--name", "one")
+    work = w.commit("w1", Path(rec["path"]))
+    with_a_remote_now(w)
+    r = w.run(argv[0], rec["id"], *argv[1:], human=True)
+    err = w.error(r, "remote_mismatch", 12)
+    assert err["details"]["cause"] == "no_remote"
+    assert Path(rec["path"]).is_dir()
+    assert w.g(["rev-parse", rec["branch"]], w.solo) == work
+    assert w.rows("SELECT state FROM records WHERE id = ?", rec["id"])[0][0] == "active"
+    assert not list(w.mirrors.rglob("*.git"))  # no mirror was built
+    w.no_network()
+
+
+def test_reconcile_of_a_record_without_a_remote_never_fetches_or_deletes(w: NR) -> None:
+    rec = w.made("--name", "one")
+    w.vanish(rec)
+    with_a_remote_now(w)
+    w.settle_missing(rec["id"], runs=3)
+    data = w.reconciled()
+    assert "fetch_failed" not in w.kinds(data)
+    assert w.row(rec["id"])["state"] != "removed"
+    assert not list(w.mirrors.rglob("*.git"))
+    w.no_network()
+
+
+def test_reconcile_of_a_missing_worktree_without_a_remote_reports_no_fetch_failure(
+    w: NR,
+) -> None:
+    rec = w.made("--name", "one")
+    w.vanish(rec)
+    reports: list[str] = []
+    for _ in range(3):
+        reports += w.kinds(w.reconciled())
+        w.clock.advance(2 * 3600)
+    assert "fetch_failed" not in reports
+    assert w.row(rec["id"])["state"] != "removed"
+    assert not list(w.mirrors.rglob("*.git"))
     w.no_network()

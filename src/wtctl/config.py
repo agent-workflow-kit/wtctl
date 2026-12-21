@@ -724,6 +724,19 @@ def _check_no_remote(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> N
                 f"{_source_of(layers, keys)}: repos.{repo_id}.remote: null (no remote) "
                 f"requires {', '.join(wrong)}"
             )
+    owner: dict[str, str] = {}  # real path of a clone -> the first repo with no remote on it
+    for repo_id, rc in cfg.repos.items():
+        if rc.remote is not None or rc.clone is None:
+            continue
+        real = os.path.realpath(rc.clone)
+        if real in owner:
+            keys = ("repos", repo_id, "clone")
+            raise _invalid(
+                f"{_source_of(layers, keys)}: repos.{repo_id}.clone and "
+                f"repos.{owner[real]}.clone are the same directory, and both repos have "
+                "remote: null (no remote): one clone, one repo"
+            )
+        owner[real] = repo_id
 
 
 # ---------------------------------------------------------------- public API

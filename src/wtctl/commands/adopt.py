@@ -283,27 +283,12 @@ class Adopter:
         return Layout(os.path.dirname(parent), admin, dir_id)
 
     def _derive_repo(self, common: str) -> str:
-        """``--repo`` default: the repo id the URL of the clone's ``origin`` remote normalizes to
-        (a configured ``clone_url`` that matches also identifies one). A configured
-        ``remote: null`` repo whose ``clone`` is this clone identifies it too (Local mode >
-        Reconcile and adopt); several are ambiguous, and so is one that disagrees with a
-        remote that names another repo."""
+        """``--repo`` default: a configured ``remote: null`` repo whose ``clone`` is this clone
+        (config allows at most one per clone; the clone's ``origin``, if any, is not read), else
+        the repo id the URL of the clone's ``origin`` remote normalizes to (a configured
+        ``clone_url`` that matches also identifies one)."""
         local = self._local_candidates(common)
-        if len(local) > 1:
-            raise WtctlError(
-                "remote_mismatch",
-                f"several repos with no remote use this clone ({', '.join(local)}); pass --repo",
-            )
         if local:
-            try:
-                other = self._derive_from_origin(common)
-            except WtctlError:
-                return local[0]
-            if other != local[0]:
-                raise WtctlError(
-                    "remote_mismatch",
-                    f"the clone's origin remote names {other}, not {local[0]}; pass --repo",
-                )
             return local[0]
         return self._derive_from_origin(common)
 
