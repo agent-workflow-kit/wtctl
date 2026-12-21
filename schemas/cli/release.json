@@ -1,0 +1,27 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wtctl/cli/release.json",
+  "title": "wtctl release --json",
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "id",
+    "released",
+    "dry_run"
+  ],
+  "properties": {
+    "id": {
+      "$ref": "../defs.json#/$defs/id"
+    },
+    "released": {
+      "type": "array",
+      "items": {
+        "type": "string"
+      },
+      "description": "The variable names whose reserved values were dropped."
+    },
+    "dry_run": {
+      "type": "boolean"
+    }
+  }
+}
