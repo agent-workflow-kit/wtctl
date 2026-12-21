@@ -22,6 +22,7 @@ from .. import (
     hooks,
     naming,
     repobaseline,
+    setupload,
     unwind,
     worktrees,
 )
@@ -268,9 +269,12 @@ class Creator:
         self._driver_config_check(plan, early=True)
         record_fields = self._record_fields(plan, root)
         if self.dry:
+            self._load_setup(plan, lease)
             return self._result_dry(record_fields, plan)
         # 11. pre-create hooks: nothing outside the mirror has been written yet
         decision_ids = self._pre_create(plan)
+        # after step 11: the declaration of an opted-in repo (Create with setup)
+        self._load_setup(plan, lease)
         self._prepare_root(write=True)
         # 12. the record and its lease, in one transaction
         try:
@@ -783,6 +787,41 @@ class Creator:
         )
         self.warnings += out.warnings
         return list(out.decision_ids)
+
+    # -- the setup declaration (after step 11) -----------------------------------------------
+
+    def _load_setup(self, plan: Plan, lease: Lease) -> None:
+        """Load and check the declaration of an opted-in repo from the commit the worktree is
+        created from. A repo that is not opted in is not looked at: no git command runs and its
+        ``.worktree`` is never read. A failure is ``create_failed`` (``details.cause``
+        ``setup_declaration`` or ``env_file``) before any record, reservation or directory.
+        A base commit the clone lacks is transferred first (not under ``--dry-run``, which
+        warns that the declaration was not checked)."""
+        self.setup: setupload.LoadedSetup | None = None
+        settings = self.settings
+        if not settings.setup_opted_in or plan.start is None:
+            return
+        common = self.res.common_dir
+        if not clone_has_commit(self.git, common, plan.start):
+            if self.dry:
+                self.warnings.append(
+                    "the setup declaration was not checked: the commit is not in the clone yet"
+                )
+                return
+            self._transfer(lease, plan.start)
+        try:
+            self.setup = setupload.load_setup(
+                self.git,
+                common,
+                plan.start,
+                settings,
+                token_envs=self.config.token_envs,
+                lease_wait_s=self.config.lease_wait_s,
+            )
+        except setupload.SetupError as exc:
+            raise setupload.create_failed(exc) from None
+        # TODO(#128): read the main checkout's env files, reserve values (step 12)
+        # TODO(#129): write the env files (step 13a); TODO(#130): pre-create and post-create
 
     # -- the record (step 12) ----------------------------------------------------------------
 

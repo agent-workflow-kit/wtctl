@@ -36,6 +36,7 @@ SUBCOMMANDS = frozenset(
         "add",
         "branch",
         "cat-file",
+        "check-ignore",
         "check-ref-format",
         "clone",
         "commit",
@@ -139,6 +140,9 @@ CALLER_OVERRIDE_KEYS = frozenset(
         "core.sparsecheckout",
         "core.sparsecheckoutcone",
         "index.sparse",
+        # the setup env-file ignore check (interface.md, Worktree setup, Env files): the global
+        # ignore file never counts
+        "core.excludesfile",
     }
 )
 NETWORK_OVERRIDES: tuple[tuple[str, str], ...] = (

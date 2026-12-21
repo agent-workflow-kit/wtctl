@@ -36,6 +36,7 @@ from pydantic import (
 
 from .actor import sanitize_user
 from .errors import UsageError, WtctlError
+from .setupdecl import SetupDeclaration, check_token_names
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_YAML_DEPTH = 64
@@ -226,6 +227,14 @@ class RepoCreate(_Model):
     allow_filters: list[FilterName] | None = None
 
 
+class RepoSetup(_Model):
+    """``repos.<id>.setup``: only user config enables the committed ``.worktree``; a user
+    declaration, when present, is used instead of the file and needs no enable."""
+
+    enabled: StrictBool = False
+    declaration: SetupDeclaration | None = None
+
+
 class RepoConfig(_Model):
     clone: Dir | None = None
     clone_url: NonEmpty | None = None
@@ -241,6 +250,7 @@ class RepoConfig(_Model):
     bootstrap: RepoBootstrap = Field(default_factory=RepoBootstrap)
     remove: RepoRemove = Field(default_factory=RepoRemove)
     create: RepoCreate = Field(default_factory=RepoCreate)
+    setup: RepoSetup = Field(default_factory=RepoSetup)
 
 
 @dataclass(frozen=True)
@@ -260,6 +270,13 @@ class RepoSettings:
     bootstrap: RepoBootstrap
     disposable: list[str]
     allow_filters: list[str]
+    setup_enabled: bool = False
+    setup_declaration: SetupDeclaration | None = None
+
+    @property
+    def setup_opted_in(self) -> bool:
+        """Opted in by user config only (a repository cannot enable itself)."""
+        return self.setup_enabled or self.setup_declaration is not None
 
     def require_remote(self) -> str:
         """The remote's name; a usage error for a repo configured with ``remote: null``."""
@@ -327,6 +344,11 @@ class Config(_Model):
     def lease_wait_s(self) -> int:
         return parse_duration(self.lease_wait)
 
+    @property
+    def token_envs(self) -> list[str]:
+        """The variables named by any ``hosts.*.token_env``."""
+        return sorted({h.token_env for h in self.hosts.values() if h.token_env})
+
     def host(self, host: str) -> HostConfig:
         """The host's settings; hosts not listed use the built-in defaults."""
         return self.hosts.get(host) or HostConfig()
@@ -356,6 +378,8 @@ class Config(_Model):
                 if rc.create.allow_filters is None
                 else rc.create.allow_filters
             ),
+            setup_enabled=rc.setup.enabled,
+            setup_declaration=rc.setup.declaration,
         )
 
 
@@ -604,6 +628,8 @@ def _merge(
         cur = out.get(key)
         if path == ("hooks",) and isinstance(value, list) and isinstance(cur, list):
             out[key] = cur + value
+        elif key == "declaration" and len(path) == 3 and path[0] == "repos" and path[2] == "setup":
+            out[key] = value  # a declaration is used whole: never merged across files
         elif isinstance(value, dict) and isinstance(cur, dict):
             out[key] = _merge(cur, value, (*path, key))
         else:
@@ -736,6 +762,24 @@ def _check_no_remote(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> N
             )
 
 
+# ---------------------------------------------------------------- setup declarations
+
+
+def _check_setup(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> None:
+    """A user-config declaration's rules across keys (a name that is also a ``token_env``).
+    The schema and the other name rules are checked with the rest of the file; the env files
+    are not looked at here (only ``create`` and ``validate`` do)."""
+    tokens = cfg.token_envs
+    for repo_id, rc in cfg.repos.items():
+        if rc.setup.declaration is None:
+            continue
+        try:
+            check_token_names(rc.setup.declaration, tokens)
+        except ValueError as exc:
+            keys = ("repos", repo_id, "setup", "declaration")
+            raise _invalid(f"{_source_of(layers, keys)}: {'.'.join(keys)}: {exc}") from None
+
+
 # ---------------------------------------------------------------- public API
 
 
@@ -772,6 +816,7 @@ def load_config(config_path: str | None) -> Config:
     cfg = _validate(merged, "configuration")
     _check_roots(cfg, layers)
     _check_no_remote(cfg, layers)
+    _check_setup(cfg, layers)
     return cfg
 
 

@@ -137,7 +137,16 @@ _TRANSPORT_CAUSES = {"network_unreachable", "repository_not_found", "rate_limite
 _CAUSES = {
     "remote_mismatch": {"no_remote"},
     "clone_failed": {"timeout", *_TRANSPORT_CAUSES},
-    "create_failed": {"object_format", "anchor_changed", "tree_too_large", "baseline_incomplete"},
+    "create_failed": {
+        "object_format",
+        "anchor_changed",
+        "tree_too_large",
+        "baseline_incomplete",
+        "setup_declaration",
+        "env_file",
+        "values_exhausted",
+        "setup_failed",
+    },
     "fetch_failed": {"timeout", "prune_incomplete", *_TRANSPORT_CAUSES},
 }
 
