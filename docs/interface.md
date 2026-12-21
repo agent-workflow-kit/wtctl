@@ -256,7 +256,9 @@ The file is one YAML document of at most 256 KiB, loaded as strictly as config (
 | `variables` | no | at most 64 of `{name, file, integer}` or `{name, file, identifier}` |
 | `scripts` | no | any of `pre-create`, `post-create`, `pre-remove`, `post-remove`, each `{run, timeout}` |
 
-At least one of `variables` and `scripts` is present. `name` is `^[A-Za-z_][A-Za-z0-9_]*$` (at most 64 characters), unique within the declaration, and not `PATH`, `HOME`, a name beginning with `WTCTL_`, `GIT_` or `LD_`, or a `hosts.*.token_env` name. `file` is the [env file](#setup-env-files) that holds the name, a relative path. `run` is a non-empty argv list, never a string, with no template substitution and no implicit shell. `timeout` is in whole seconds, 1 to 86400, default 600.
+At least one of `variables` and `scripts` is present. `name` is `^[A-Za-z_][A-Za-z0-9_]*$` (at most 64 characters), unique within the declaration, and not `PATH`, `HOME`, a name beginning with `WTCTL_`, `GIT_` or `LD_`, or a `hosts.*.token_env` name. `file` is the [env file](#setup-env-files) that holds the name, a relative path. `run` is a non-empty argv list, never a string, with no template substitution and no implicit shell; a relative `run[0]` that contains a `/` has no `..` component. `timeout` is in whole seconds, 1 to 86400, default 600; for `pre-create`, which holds the per-clone lease, 1 to 120, default 60, and never more than half of `lease_wait`.
+
+The schema and the name rules are all that loading the config checks in a user-config declaration (an invalid one is `config_invalid` for every command). Its env files are checked only by `create` and `validate`, never by another command's startup.
 
 **Generators** (a closed set; exactly one per variable):
 
@@ -296,13 +298,13 @@ repos:
 
 A value is **reserved** in `state.db` in the same transaction that inserts the `creating` record ([Create order](#create-order) step 12), so concurrent creates cannot receive the same one. A reservation is its own row, not part of the record, with the repo, path and teardown commands: it survives the record's deletion and the expiry of its tombstone.
 
-- **Uniqueness.** A port (`skip_used_ports: true`) is unique among every reservation of every repo; an identifier likewise; any other integer is unique among the reservations of the same clone.
+- **Uniqueness.** Every reserved value, integer or identifier, is unique among all reservations of all repos.
 - **Never issued:** a value that any listed name has in the main checkout's env files, a reserved value, and, for a port, one that a TCP socket cannot bind right now on each of `0.0.0.0`, `::`, `127.0.0.1` and `::1` (an address family the host lacks is ignored). The main checkout must therefore **state** every listed name in its env file: a default hidden in code is invisible to wtctl.
 - **Bounded.** An integer is searched from a random start through the range, an identifier drawn at random, at most 1000 candidates per variable. No free value is `create_failed` (exit 12, `details.cause: values_exhausted`, naming the variable); the transaction rolls back, so no record or reservation exists.
 
 **Release.** A reservation is released only when nothing can still be using the values:
 
-- setup never **started** (the record was abandoned before the first script or env file);
+- setup never **started**: it is marked started immediately before the first script runs or the first env file is written, whichever comes first;
 - the record became `removed` and the teardown succeeded, or the record has scripts disabled (`--no-bootstrap`);
 - a failed create whose record was deleted and whose teardown succeeded;
 - a human runs [`release`](#release).
@@ -316,9 +318,10 @@ Every other end keeps it: `gone`, `forgotten`, a `removed` record whose teardown
 The env files of a worktree are the distinct `file` paths of its variables. They are copied from the clone's main worktree, with the listed lines rewritten.
 
 - **Path rules.** Relative, `/`-separated; no empty, `.`, `..`, `.git` or `.claude` component (any case); the last component is not `.mcp.json`. Source and destination are opened component by component with `O_NOFOLLOW`, as `copy_env` does ([Bootstrap](#bootstrap) step 2): the source is a regular file with link count 1, at most 1 MiB, on the main worktree's device and mount. A symlinked component or an escaping path fails the create.
-- **Git-ignored in the commit.** In the commit the worktree is created from, the path is not tracked, no parent component is a non-directory, and a `.gitignore` of that commit ignores the file itself, not a parent directory. `info/exclude` and `core.excludesFile` do not count.
+- **Git-ignored in the commit.** In the commit the worktree is created from, the path is not tracked, no parent component is a non-directory, and a `.gitignore` of that commit ignores the file itself, not a parent directory. `info/exclude` and `core.excludesFile` do not count. The method is hardened `git check-ignore --no-index -v` with, as work tree, a wtctl-private temporary directory holding only that commit's `.gitignore` files along the path: the deciding pattern must come from one of them and not be negated, and no parent directory may be ignored.
 - **Main checkout.** Every env file exists there, and each listed name has exactly **one** assignment line. A missing file, a missing name, two lines, or a value wtctl cannot parse is `create_failed` (`details.cause: env_file`), before anything is made.
 - **Assignment line:** optional blanks, an optional `export` and blanks, the name, optional blanks around `=`, then a value that is `"…"` or `'…'` without backslash or inner quote, or unquoted without blanks, quotes or `#`, then optionally blanks and a `#` comment. Only the value between the quotes is replaced. Every other byte of the file is preserved, as are the permission bits. The main checkout's files are only read.
+- **Embedded values.** When another line of a listed env file (not a comment, not a listed name's line) contains the main checkout's value of an `identifier` variable, such as a URL that holds the database name, `create` and `validate` warn (`setup_value_embedded`, naming the file and variable, never the value): that line keeps the main value in every worktree.
 - **Other copies.** `copy_env` never copies a listed env file, on create or on a `bootstrap` re-run, and skips, with a warning, any file that has a line assigning a listed name, which would compete with the worktree's value.
 - **At removal** each env file is exempt from the `ignored` [content check](#content-checks) **by exact path**, whatever its content, but only while git still ignores it and it is a regular, untracked file. Tracked, untracked, nested-repository and mount findings refuse as usual. In [local mode](#local-removal) they are deleted with the worktree and are not listed in `ignored_deletions`. Anything added to them is lost.
 
@@ -326,16 +329,30 @@ The env files of a worktree are the distinct `file` paths of its variables. They
 
 A script is run directly from its argv, in its own process group, with stdin `/dev/null`. On its timeout, or when wtctl is interrupted or loses the record lease, the group gets SIGTERM and, 10 seconds later, SIGKILL; wtctl signals only that group, never by name or pattern. A script that exits leaves its background processes alone. Any non-zero exit, a timeout or a failure to start is a failure: scripts are not hooks, so 13 does not escalate and 11 has no meaning.
 
-| Event | When | Working directory |
-|---|---|---|
-| `pre-create` | before `git worktree add` | private directory |
-| `post-create` | after env files and bootstrap steps | the worktree |
-| `pre-remove` | after the checks on work, before the in-use check | the worktree; [sometimes](#setup-teardown) the private directory |
-| `post-remove` | after the worktree is deleted | private directory |
+| Event | When | Working directory | Script file |
+|---|---|---|---|
+| `pre-create` | before `git worktree add` | private directory | the blob of the commit |
+| `post-create` | after env files and bootstrap steps | the worktree | the worktree's |
+| `pre-remove` | after the checks on work, before the in-use check | the worktree; [sometimes](#setup-teardown) the private directory | the worktree's; in the private directory the saved copy |
+| `post-remove` | after the worktree is deleted | private directory | the saved copy |
 
-The **private directory** is a fresh, empty, wtctl-owned directory under `<state dir>/tmp/`, deleted afterwards. It holds no env file, so a script that reads one from its working directory finds nothing rather than the main checkout's. A `run[0]` that contains a `/` and is relative is resolved against the worktree for a script run there, else against the clone's main worktree; a bare name is looked up on `PATH`. So `pre-create` and `post-remove` run the main checkout's copy of a script.
+A `run[0]` without a `/` is looked up on `PATH` and an absolute one is used as it is. A relative one that contains a `/` names a file of **the worktree being created or removed**, never of the main checkout's working tree:
 
-**Environment:** the caller's, minus every `hosts.*.token_env` variable and the `GIT_*` variables; relative `PATH` entries dropped; plus `bootstrap.pass_env` and `bootstrap.env` ([Bootstrap](#bootstrap)); plus `WTCTL_EVENT`, `WTCTL_ID`, `WTCTL_REPO`, `WTCTL_PATH` (the worktree, also when it does not exist) and `WTCTL_MAIN_CHECKOUT`; plus every reserved value under its variable name, which overrides all of the above. A script **must** take per-worktree values from these variables and never from a file of the main checkout.
+- The **private directory** is a fresh, empty, wtctl-owned directory under `<state dir>/tmp/`, deleted afterwards. To run there, the one script file is written into it at the same relative path, with its executable bit, and run from there.
+- For `pre-create` it is the blob at that path in the commit the worktree is created from.
+- For `pre-remove` and `post-remove` wtctl keeps a **saved copy** under `<state dir>/setup-scripts/<id>/` beside the reservation: taken from the commit at create, and replaced from the worktree (read no-follow) before each teardown that uses the current declaration, so before the worktree is deleted. It serves partial records and every run without a usable worktree, and is deleted with the reservation.
+- Such a file must be a regular file of at most 1 MiB, not a symlink. For `pre-create` and `post-remove` anything else is `setup_declaration` at create and `declaration_invalid` at teardown.
+
+A script run from the private directory **must be self-contained**: nothing else of the tree is beside it, and a relative argument or a sibling file it sources is not there.
+
+**Environment:** the caller's, minus every `hosts.*.token_env` variable, the `GIT_*` variables and **every name that the main checkout's listed env files assign** (the names at create, kept with the reservation, and the names now); relative `PATH` entries dropped; plus `bootstrap.pass_env` (the caller's values) and `bootstrap.env` ([Bootstrap](#bootstrap)), which keep a stripped name that the user listed; plus `WTCTL_EVENT`, `WTCTL_ID`, `WTCTL_REPO`, `WTCTL_PATH` (the worktree, also when it does not exist) and `WTCTL_MAIN_CHECKOUT`; plus every reserved value under its variable name, which overrides all of the above. So a caller that has the main checkout's env loaded does not hand a script its `DATABASE_URL`.
+
+**Script contract** (the adoption guide teaches it):
+
+- Take per-worktree values from the reserved variables, and derive anything else (a URL) from them. Never read an env file of the main checkout, and never load any env file so that it overrides the environment.
+- Be safe to run twice and, where it runs in the private directory, self-contained.
+- Never change the listed env files.
+- `pre-remove` makes no change to tracked files and creates no file that is not ignored. The removal checks run again after it: an ignored file it creates that is neither disposable nor bootstrap-created refuses too.
 
 **Logs.** The combined output goes to `<state dir>/setup-logs/<id>/<event>.log` (mode 0600, the last 64 KiB, overwritten by the next run of that event); the last 4096 bytes are also stored and returned as `output_tail`. Before either is written, `mask_env` values, token values and every reserved value of 4 or more characters are masked. Logs are deleted when the record's tombstone is deleted and no reservation is left.
 
@@ -343,26 +360,29 @@ The **private directory** is a fresh, empty, wtctl-owned directory under `<state
 
 [Create order](#create-order) changes only for an opted-in repo whose declaration is found:
 
-- **After step 10:** a base commit the clone lacks is transferred now ([Base commits into the clone](#mirror)) rather than in step 13. The declaration is loaded and validated, the env files are tested against the commit and read from the main checkout. A failure is `create_failed` (`details.cause: setup_declaration` or `env_file`) with no record, no reservation and nothing on disk but the transferred objects. `--dry-run` transfers nothing and, when the commit is not in the clone, warns that the declaration was not checked.
-- **Step 12** also reserves the values and stores the teardown commands in the record.
-- **New step 12a:** setup is marked **started**, then `pre-create` runs, after the global `pre-create` hooks, under the per-clone lease.
+- **After step 11** (so the global `pre-create` hooks still see nothing written outside the mirror): a base commit the clone lacks is transferred now ([Base commits into the clone](#mirror)) rather than in step 13; the declaration is loaded and validated, the env files are tested against the commit and read from the main checkout, and the commit's script files are read. A failure is `create_failed` (`details.cause: setup_declaration` or `env_file`) with no record, no reservation and nothing on disk but the transferred objects and, as for a refusal at step 12, empty directories. `--dry-run` transfers nothing and, when the commit is not in the clone, warns that the declaration was not checked.
+- **Step 12** also reserves the values and stores, with the reservation, the teardown commands and the saved script copies.
+- **New step 12a:** `pre-create` runs, under the per-clone lease.
 - **New step 13a:** the env files are written; setup is marked **env-ready**.
 - **Step 14:** the bootstrap steps, then `post-create` (skipped when a step failed). The bootstrap [snapshots](#bootstrap) are taken whenever either runs and span both, so ignored output of `post-create`, such as installed dependencies or a database file, is bootstrap-created and does not block removal.
 - Steps 15 and 16 follow. The global `post-create` hooks run last, also after a setup failure.
 
 **`--no-bootstrap`** disables the scripts for this record, permanently: values are reserved and env files written, but no script runs at create or removal. The committed declaration is still read.
 
-**Failure.** When `pre-create`, `git worktree add`, the env files, a bootstrap step, `post-create`, the baseline or activation fails after step 12, wtctl runs the [teardown](#setup-teardown) for what may exist (both events, also when the worktree is then kept), then:
+**Failure.** When `pre-create`, `git worktree add`, the env files, a bootstrap step, `post-create`, the baseline or activation fails after step 12, wtctl runs the [teardown](#setup-teardown) for what may exist (both events, also when the worktree is then kept; nothing when setup never started), then:
 
 | Failed at | Left behind | Error |
 |---|---|---|
 | `pre-create`, or `git worktree add` before the directory exists | nothing: the create unwinds as in step 13 and deletes the record; a failed teardown keeps the reservation | `create_failed`, `details.cause: setup_failed` |
-| env files or `post-create` | the worktree, an `active` record with `setup.state: failed` | `create_failed`, `details.cause: setup_failed` |
-| activation | the worktree and a `creating` record, for [Reconcile](#reconcile) | `internal`, as in step 16 |
-| a bootstrap step | the same | `bootstrap_failed` |
+| writing the env files | the worktree; an `active` record with `setup.state: failed` | `create_failed`, `details.cause: setup_failed` |
+| a bootstrap step (`post-create` is skipped) | the worktree; an `active` record with `bootstrap.state: failed` and `setup.state: failed` | `bootstrap_failed` |
+| `post-create` | the worktree; an `active` record with `setup.state: failed` | `create_failed`, `details.cause: setup_failed` |
 | the baseline | as step 15: unwound (`pre-remove` before the unwind, `post-remove` after), or `partial` | `create_failed`, `details.cause: baseline_incomplete` |
+| activation | the worktree and a `creating` record with `setup.state: failed`, for [Reconcile](#reconcile), which keeps that state | `internal`, as in step 16 |
 
-Each error carries `details.stage`, `details.record` and `details.teardown` (`state` and script results). A teardown failure is added there and to the message; it never replaces the original error. Teardown runs only while the record lease is held. A failure that keeps the record `creating` or settles it `partial` because the worktree cannot be verified, and an interrupt or crash, run **no** teardown: the reservation stays. [Reconcile](#reconcile) runs no script; a record it reclaims has `setup.state: interrupted`.
+A worktree left by a failed setup cannot be repaired in place: **the only remedy is `wtctl remove <id>` and `create` again.** A `bootstrap` re-run does not run setup again.
+
+Each such error carries `details.stage` (`pre-create`, `worktree-add`, `env-files`, `bootstrap`, `post-create`, `baseline` or `activation`), `details.record` and `details.teardown` (`{state, results}`). A teardown failure is reported there and in the message; it never replaces the original error. Teardown runs only while the record lease is held: after a **lost** lease another invocation owns the record, and running it could destroy data under a worktree in use. A failure that keeps the record `creating` or settles it `partial` because the worktree cannot be verified, and an interrupt or crash, run **no** teardown either: the reservation stays. [Reconcile](#reconcile) runs no script; a record it reclaims from a crash has `setup.state: interrupted`.
 
 **Retry.** A record whose setup is `failed` or `interrupted`, or whose teardown has run, is never returned as `reused` ([Retry after a crash](#create-order)): the retry refuses (`branch_in_use` or `path_exists`) with `holder_id`, the record id. To retry, `wtctl remove <id>`, then `create` again. A `bootstrap` re-run runs bootstrap steps only and leaves the setup state. A reused record returns its stored values and runs nothing.
 
@@ -372,18 +392,26 @@ Each error carries `details.stage`, `details.record` and `details.teardown` (`st
 
 Teardown is `pre-remove` then `post-remove`. It runs only for a record that has scripts enabled and setup started, and only while the repo is still opted in. It may run more than once (after a refusal, a failure or a partial removal), so **both scripts must be safe to run twice**. A repo no longer opted in runs nothing: the removal goes on with a warning and the reservation is kept.
 
-**Which command, and where.** For an `active` or `creating` record that is env-ready and passes [integrity](#integrity), `pre-remove` runs in the worktree and each event's command is that of the **current declaration** (the user-config one, else the `.worktree` file now in the worktree, read no-follow, a regular file), falling back to the stored command when the current one declares none. For every other case (`partial`, never env-ready, no worktree) the stored commands run in the private directory. Before `pre-remove` runs, the commands chosen for both events replace the stored ones, so `post-remove` is read before deletion.
+**Which command, and where.** A worktree is **usable** when its record is `active` or `creating`, env-ready and passes [integrity](#integrity).
+
+- **Usable:** the **current declaration** alone decides (the user-config one, else the `.worktree` file now in the worktree, read no-follow, a regular file). `pre-remove` runs in the worktree. No declaration at all refuses (`declaration_missing`). A declaration without an event runs nothing for it; when a command was stored for that event, teardown is recorded `skipped` and the reservation is kept.
+- **Not usable** (`partial` without pointers, never env-ready, no worktree): the **stored** commands run, in the private directory.
+
+The stored commands have **one source**, the reservation's row (`setup.commands` shows it). Before `pre-remove` runs, the current declaration's commands and script copies replace the row's for each event it declares, so `post-remove` is read before deletion. A `partial` record whose git pointers are intact counts as not usable: its env files may already be gone.
 
 **Values come only from the record's reservation**, never from a file. Before `pre-remove` wtctl requires all of the following; a failure is check `teardown`, refusal `teardown` (exit 20), and no script runs:
 
 | `cause` | Condition |
 |---|---|
-| `declaration_invalid` | a current declaration exists but cannot be read or validated (an absent one falls back to the stored commands) |
+| `declaration_missing` | the worktree is usable and there is no current declaration |
+| `declaration_invalid` | the current declaration or a script file it names cannot be read or validated |
 | `variables_changed` | it declares a name the record has no reserved value for (a script would fall back to a default, probably the main checkout's) |
-| `env_mismatch` | `pre-remove` runs in the worktree and an env file is missing, not confined, or does not assign each of its names exactly once with the reserved value (edited by hand, or copied from another checkout) |
+| `env_mismatch` | the worktree is usable and an env file is missing, not confined, or does not assign each of its names exactly once with the reserved value (edited by hand, or copied from another checkout) |
 | `value_in_main` | a main-checkout env file now assigns a listed name the record's value, or cannot be read safely (a file that does not exist passes) |
 
-`env_mismatch` applies only when the worktree is used; the other causes apply to every teardown. When a check refuses teardown after a failed create, its `state` is `failed`. `--force` overrides none of them. Fix the cause, or a human passes [`--skip-teardown`](#remove): no script runs, the worktree is removed by the usual rules, and the reservation is kept. A teardown script **must not** change the env files.
+The first four concern the current declaration or the worktree and so apply only to a usable one; `value_in_main` applies to every teardown. When a check refuses teardown after a failed create, its `state` is `failed`. `--force` overrides none of them. Fix the cause, or a human passes [`--skip-teardown`](#remove): no script runs, the worktree is removed by the usual rules, and the reservation is kept.
+
+**A record with scripts disabled** (`--no-bootstrap`) runs no teardown. `remove` warns with the record's values and stored commands, so whatever was run by hand with them can be cleaned up, and releases the reservation. The warning is output only, never logged.
 
 **Remove order** for a record whose teardown has a `pre-remove` command ([Remove order](#remove-order)):
 
@@ -391,10 +419,10 @@ Teardown is `pre-remove` then `post-remove`. It runs only for a record that has 
 2. Steps 5 and 6, plus the `teardown` checks. A dirty or unpushed refusal therefore runs no script.
 3. Step 7: the confirmation also shows the commands that will run.
 4. Step 8: the global `pre-remove` hooks. A veto or escalation runs no script.
-5. **Step 8a:** integrity, lock, baseline, holders, content checks, the `HEAD` comparison and the `teardown` checks again, immediately before teardown; anything new refuses as in step 9.
+5. **Step 8a:** integrity, lock, baseline, holders, content checks, the `HEAD` comparison and the `teardown` checks again, immediately before teardown; anything new since step 6 refuses as in step 9.
 6. **Step 8b:** `pre-remove`, holding the record lease only. It may stop servers it knows about. A failure refuses (`teardown`, `cause: script_failed`) and keeps the worktree.
 7. **Step 8c:** the in-use check. `--wait-idle` waits **here**, not before step 2.
-8. Steps 9 to 11. After the record is `removed`: `post-remove`, then release, then the global `post-remove` hooks. A failing `post-remove` does not fail the command: it warns, records `teardown: failed` and keeps the reservation.
+8. Steps 9 to 11. Step 9 compares its content checks with **step 8a's**, not step 6's, so whatever appeared since, `pre-remove`'s own output included, refuses, also under `--force`. After the record is `removed`: `post-remove`, then release, then the global `post-remove` hooks. A failing `post-remove` does not fail the command: it warns, records `teardown: failed` and keeps the reservation.
 
 A refusal after `pre-remove` ran (in use, a new change, a lock), or a partial deletion, leaves a worktree whose data may already be gone. The record says so: `setup.teardown`, and `setup.last_refusal` holds the reason. `status` shows both, and a later `remove` runs teardown again. A record with no `pre-remove` command keeps the usual order.
 
@@ -410,15 +438,15 @@ A refusal after `pre-remove` ran (in use, a new change, a lock), or a partial de
 
 ### Output
 
-A record with setup has a `setup` member ([record object](#check-order)): `state` (`pending` while creating, `ok`, `failed`, `interrupted`), `scripts` (false after `--no-bootstrap`), `values` (`{name, file, value}`), `commands` (by event), `teardown` (`none`, `done`, `failed`, `skipped`), `results` (last run of each event: `event`, `exit`, `duration_ms`, `timed_out`, `output_tail`, `log`) and `last_refusal`. It is absent from every other record. `create --dry-run` reports the variables with `value: null` and the commands that would run. The `--json` output of `create`, `show`, `list`, `status` and `reconcile` holds the values. They are never written to `audit.jsonl` or `log.jsonl`, and hook payloads carry `[masked]` in their place.
+A record with setup has a `setup` member ([record object](#check-order)): `state` (`pending` while creating, `ok`, `failed`, `interrupted`), `scripts` (false after `--no-bootstrap`), `values` (`{name, file, value}`), `commands` (by event; both are empty once the reservation is released), `teardown` (`none`, `done`, `failed`, `skipped`), `results` (last run of each event: `event`, `exit`, `duration_ms`, `timed_out`, `output_tail`, `log`) and `last_refusal`. It is absent from every other record. `create --dry-run` reports the variables with `value: null` and the commands that would run. The `--json` output of `create`, `show`, `list`, `status` and `reconcile` holds the values. They are never written to `audit.jsonl` or `log.jsonl`, and hook payloads carry `[masked]` in their place.
 
-**Global hooks** keep their order, veto and exit code meanings. For a record with setup, hook processes also get `WTCTL_PATH` and `WTCTL_REPO`.
+**Global hooks** keep their order, veto and exit code meanings. The hooks of **every** worktree record, with or without setup, now also get `WTCTL_PATH` and `WTCTL_REPO` ([Hooks](#hooks)).
 
 **`validate`** checks, for each opted-in repo with a `clone`, the declaration and the env files against the main checkout's `HEAD` and working files, running nothing; its only write is a private temporary directory it removes. An invalid declaration or env file is `config_invalid` (exit 2). An opted-in repo without `clone` adds a `setup_not_checked` warning.
 
 ### JSON compatibility
 
-Every new member, value and command appears only for an opted-in repo or a record made under one, so this is not a breaking change: the record's `setup`, the `teardown` check and refusal reason, `details.cause` values `setup_declaration`, `env_file`, `values_exhausted` and `setup_failed` under `create_failed`, `details.stage` and `details.teardown`, the reconcile report `reservation_held`, the audit action `release_values`, a `teardown` member of the `remove` audit inputs, `--skip-teardown`, `release` and the warning `setup_not_checked`. The log events `setup_script` (event, exit, duration and log path; never output or values) and `release` are added too. `schemas/audit.json` and `schemas/log.json` gain the new action and events with the implementation, since they are tested against the code's lists. No new exit code or `error.code`.
+Apart from the two added hook variables, every new member, value and command appears only for an opted-in repo or a record made under one, so this is not a breaking change: the record's `setup`, the `teardown` check and refusal reason, `details.cause` values `setup_declaration`, `env_file`, `values_exhausted` and `setup_failed` under `create_failed`, `details.stage` and `details.teardown`, the reconcile report `reservation_held`, the audit action `release_values`, a `teardown` member of the `remove` audit inputs, `--skip-teardown`, `release` and the warnings `setup_not_checked` and `setup_value_embedded`. The log events `setup_script` (event, exit, duration and log path; never output or values) and `release` are added too. `schemas/audit.json` and `schemas/log.json` gain the new action and events with the implementation, since they are tested against the code's lists. No new exit code or `error.code`.
 
 ## Baseline
 
@@ -872,7 +900,7 @@ Removes a worktree ([Remove order](#remove-order)) or a throwaway ([Throwaway re
 
 ### `validate`
 
-`wtctl validate` checks the configuration and the environment without changing anything. For opted-in repos it also checks the [setup declaration](#worktree-setup), writing only a private temporary directory that it removes. Without `--probe` it is **offline and read-only**: no network call, no prompt, no `state.db` (it is not opened, so on a fresh home it creates nothing), no lease or compare-and-set, no write to `audit.jsonl`, `log.jsonl`, `root` or any other path, and no hook. The only process it starts is `git --version`. Its one flag is `--probe` ([below](#validate-probe)); `--dry-run` exits 2. Everything in this section up to [Probe](#validate-probe) describes the command **without** `--probe`, whose output and exit codes are unchanged by it.
+`wtctl validate` checks the configuration and the environment without changing anything. Without `--probe` it is **offline and read-only**: no network call, no prompt, no `state.db` (it is not opened, so on a fresh home it creates nothing), no lease or compare-and-set, no write to `audit.jsonl`, `log.jsonl`, `root` or any user path, and no hook. The only process it starts is `git --version`. **For opted-in repos with a `clone`** it also checks the [setup declaration](#worktree-setup): it then runs local hardened git reads in that clone and writes, and removes, one private temporary directory below `<state dir>/tmp/` (created if missing). Its one flag is `--probe` ([below](#validate-probe)); `--dry-run` exits 2. Everything in this section up to [Probe](#validate-probe) describes the command **without** `--probe`, whose output and exit codes are unchanged by it.
 
 In [check order](#check-order) it runs stage 1 (usage and config) and stage 2 (git version) and nothing else:
 
@@ -990,7 +1018,7 @@ Hooks follow design guide section 8: configured under `hooks.<name>` as a list o
 
 The [setup scripts](#worktree-setup) of a project are not hooks: they are ordered around these hooks as that section says.
 
-Every payload carries `tool: "wtctl"`, `hook`, `object_type` (`worktree` or `throwaway`; `reconcile` for `post-reconcile`), `object_id` (the record id, allocated before `pre-create`; null for `post-reconcile`), `repo` and `labels`. In `pre-create`, `source` is the requested mode (`auto` possible); the record's `source` is the one used. `overridden` names the checks a human `--force` overrode (empty when nothing was forced). Hook processes get `WTCTL_HOOK`, `WTCTL_ID` and `WTCTL_OBJECT_TYPE`.
+Every payload carries `tool: "wtctl"`, `hook`, `object_type` (`worktree` or `throwaway`; `reconcile` for `post-reconcile`), `object_id` (the record id, allocated before `pre-create`; null for `post-reconcile`), `repo` and `labels`. In `pre-create`, `source` is the requested mode (`auto` possible); the record's `source` is the one used. `overridden` names the checks a human `--force` overrode (empty when nothing was forced). Hook processes get `WTCTL_HOOK`, `WTCTL_ID` and `WTCTL_OBJECT_TYPE`; the hooks of a worktree record also get `WTCTL_PATH` (its path, planned at `pre-create`) and `WTCTL_REPO`.
 
 **Outcomes.** Pre-hooks run in order: exit 0 continues; exit 13 escalates (the remaining hooks still run); any other non-zero exit, or a timeout, vetoes immediately (exit 11). If none vetoed and any escalated, the command exits 13 (`escalated`) having changed nothing. With `--override-escalation` (a [human-only flag](#audit-and-log)), a hook's exit 13 counts as allow; other outcomes are unchanged. Post-hook failures are logged and warned, never fatal.
 
@@ -1062,7 +1090,7 @@ Every payload carries `tool: "wtctl"`, `hook`, `object_type` (`worktree` or `thr
 ## Environment
 
 - **Config from the environment:** `WTCTL_<KEY>` for top-level scalar keys only (`WTCTL_ROOT`, `WTCTL_WORKTREE_ROOT`, `WTCTL_THROWAWAY_ROOT`, `WTCTL_CLONE_ROOT`, `WTCTL_WORKTREE_PATH`, `WTCTL_AUTO_CLONE`, `WTCTL_SEARCH_DEPTH`, `WTCTL_NETWORK_TIMEOUT`, `WTCTL_CLONE_TIMEOUT`, `WTCTL_LEASE_WAIT`, `WTCTL_TOMBSTONE_DAYS`, `WTCTL_GIT_BIN`, `WTCTL_BRANCH_TEMPLATE`, `WTCTL_BRANCH_PREFIX`). Booleans are `true`, `false`, `1` or `0`; integers are decimal; anything else exits 2. Structured keys (`repos`, `hosts`, `hooks`, lists) cannot be set from the environment.
-- **Hook variables:** `WTCTL_HOOK`, `WTCTL_ID`, `WTCTL_OBJECT_TYPE` ([Hooks](#hooks)); bootstrap variables `WTCTL_ID`, `WTCTL_PATH`, `WTCTL_REPO` ([Bootstrap](#bootstrap)); setup script variables `WTCTL_EVENT` and `WTCTL_MAIN_CHECKOUT` plus those three ([Scripts](#worktree-setup)). These names are reserved and never read as config.
+- **Hook variables:** `WTCTL_HOOK`, `WTCTL_ID`, `WTCTL_OBJECT_TYPE`, and for a worktree record `WTCTL_PATH` and `WTCTL_REPO` ([Hooks](#hooks)); bootstrap variables `WTCTL_ID`, `WTCTL_PATH`, `WTCTL_REPO` ([Bootstrap](#bootstrap)); setup script variables `WTCTL_EVENT` and `WTCTL_MAIN_CHECKOUT` plus those three ([Scripts](#worktree-setup)). These names are reserved and never read as config.
 - **Credentials:** the variables named by `hosts.<host>.token_env`, read only when a network git operation needs them; `SSH_AUTH_SOCK` for SSH ([Credentials](#credentials)).
 - **git's environment:** built from scratch for every git call ([Hardened git](#hardened-git)); nothing else from the caller's environment reaches git.
 
@@ -1103,7 +1131,7 @@ Every payload carries `tool: "wtctl"`, `hook`, `object_type` (`worktree` or `thr
 - **Mirror config check-then-run.** Before each network command of a refresh wtctl compares the mirror's config file with the bytes it writes, but git re-reads the file when it starts: a process of the same user that rewrites the file in that window gets the token sent under its config. Such a process can already read the caller's `/proc/<pid>/environ`, so this is not a boundary ([Token exposure](#credentials)). The pushed check likewise fails safe, not closed, against a writer of the mirror's object store: one forged interior commit shared by more than 20 decoy tips makes a pushed commit report `ancestry_unverified` (unpushed), never the reverse.
 - **Setup scripts are repository code.** For an opted-in repo every branch checked out in a worktree can change what runs, unsandboxed, with the caller's permissions. Scripts guard against accidents, not against a commit written to do harm: create third-party commits with `--no-bootstrap` or from a repo id that is not opted in.
 - **A committed declaration chooses what is copied**, also under `--no-bootstrap`: any git-ignored main-checkout file that assigns the names it lists is copied into the worktree, secrets included.
-- **A setup script can still reach the main checkout.** `pre-create` and `post-remove` run the main checkout's copy of a script, which can find that checkout's env files from its own path; `WTCTL_MAIN_CHECKOUT` names it. A per-worktree value that is not a declared variable, or a literal URL that embeds the main database's name, is the main one in every worktree.
+- **A setup script can still reach the main checkout.** `WTCTL_MAIN_CHECKOUT` names it, and a script or the app it runs can read its env files. Stripping the main env files' names from the environment does not cover a name that only another, unlisted file or the caller's shell defines, nor a literal line (a URL that embeds the main database's name) that the worktree's env file copies unchanged: that one is only warned about, and only for identifiers. Bootstrap steps still get the caller's whole environment.
 - **Reservations are one state directory's.** Another user, or another `XDG_STATE_HOME`, does not see them; a reserved port that nothing has bound can be taken by any process. The env files can change between the teardown checks and the script's own read.
 - **Setup scripts and locks.** `pre-create` holds the per-clone lease, so a slow one delays other creates in the clone. A wtctl that is killed leaves the running script's process group alive.
 - **Races.** A process that edits the repository between [Remove order](#remove-order) step 9's re-check and the deletion can still lose work; the in-use check and callers' liveness checks (agent-spawn never removes a worktree with a live agent) are the mitigation. Step 9 does not re-run `nested_repos` (a full walk) or `unpushed_branches`, so a nested repository or a side branch created between step 6 and step 9 is not refused (the side branch itself survives in the clone).

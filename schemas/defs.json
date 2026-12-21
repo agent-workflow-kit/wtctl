@@ -1537,6 +1537,7 @@
                 "properties": {
                   "cause": {
                     "enum": [
+                      "declaration_missing",
                       "declaration_invalid",
                       "variables_changed",
                       "env_mismatch",
@@ -3156,7 +3157,8 @@
           ],
           "description": "null in a create dry run; [masked] in hook payloads."
         }
-      }
+      },
+      "description": "A reserved value of one variable."
     },
     "setup_commands": {
       "type": "object",
