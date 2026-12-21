@@ -260,6 +260,8 @@ class Creator:
         needs_base = o.base is not None or o.ref is not None
         if not (o.branch is not None and f"refs/heads/{o.branch}" in heads and not needs_base):
             tips = mirror.refresh(lease).tips
+            if self.settings.local_mode:  # the base is read after the refresh, not before it
+                heads = worktrees.local_heads(self.git, res.common_dir)
         # 9. classify the branch
         plan = self._classify(heads, tips, live)
         # 10. the path
@@ -454,17 +456,25 @@ class Creator:
         exactly that name, never the mirror's and never ``refs/remotes/``. A symbolic ref is no
         base: git would read another branch through it."""
         sha = heads.get(ref)
-        if (
-            sha is None
-            or worktrees.is_symbolic_branch(self.git, self.res.common_dir, name)
-            or not clone_has_commit(self.git, self.res.common_dir, sha)
-        ):
-            raise WtctlError(
-                "ref_not_found",
-                f"{self.o.repo} is in local mode and has no usable local branch {name!r} (it is "
-                f"missing or symbolic): create or update the local branch {name!r}",
-            )
-        return sha
+        if sha is None:
+            cause = "is missing"
+        else:
+            probe = worktrees.probe_symbolic_branch(self.git, self.res.common_dir, name)
+            if probe.timed_out:  # unknown, not "not found": never swallowed into a null base
+                raise worktrees.create_failed(
+                    f"cannot read whether {ref} is a symbolic ref: the probe timed out"
+                )
+            if probe.returncode != 1:  # git's plain "not a symbolic ref" is 1
+                cause = "is a symbolic ref"
+            elif not clone_has_commit(self.git, self.res.common_dir, sha):
+                cause = "does not name a commit"
+            else:
+                return sha
+        raise WtctlError(
+            "ref_not_found",
+            f"{self.o.repo} is in local mode and its local branch {name!r} {cause}: "
+            f"create or update the local branch {name!r}",
+        )
 
     def _record_base(
         self, heads: dict[str, str], tips: Tips | None

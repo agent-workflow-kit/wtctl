@@ -11,8 +11,14 @@ import pytest
 from tests.createlib import CW
 from tests.helpers import Run
 from tests.schemacheck import validate
+from wtctl import worktrees
+from wtctl.gateway import GitResult
+from wtctl.mirror import Mirror
 
 MISSING = "create or update the local branch"
+CAUSE_MISSING = "is missing"
+CAUSE_SYMBOLIC = "is a symbolic ref"
+CAUSE_NOT_COMMIT = "does not name a commit"
 
 
 @pytest.fixture
@@ -152,13 +158,82 @@ def test_a_symbolic_base_is_not_refused_with_local_mode_off(w: CW, capsys) -> No
     assert ok(w.create(capsys, "--base", "alias"))["base"] == "refs/heads/alias"
 
 
-def test_a_base_that_is_not_a_commit(w: CW, capsys) -> None:  # noqa: ANN001
-    tree = w.g(["rev-parse", "main^{tree}"])
-    (w.clone / ".git" / "refs" / "heads" / "treeish").write_text(tree + "\n")
-    r = w.create(capsys, "--base", "treeish")
-    assert r.code == 12, (r.out, r.err)
-    assert r.json()["error"]["code"] in ("ref_not_found", "create_failed")
+def write_head(w: CW, branch: str, sha: str) -> None:
+    (w.clone / ".git" / "refs" / "heads" / branch).write_text(sha + "\n")
+
+
+def non_commit(w: CW, kind: str) -> None:
+    """``refs/heads/odd`` naming an object that is no commit."""
+    if kind == "tree":
+        write_head(w, "odd", w.g(["rev-parse", "main^{tree}"]))
+    elif kind == "tag-object":
+        w.g(["tag", "-a", "-m", "t", "tagobj", "main"])
+        write_head(w, "odd", w.g(["rev-parse", "refs/tags/tagobj"]))
+        w.g(["tag", "-d", "tagobj"])
+    else:  # an object the clone does not hold
+        write_head(w, "odd", "1234567890123456789012345678901234567890")
+
+
+@pytest.mark.parametrize("kind", ["tree", "tag-object", "missing-object"])
+def test_a_base_that_is_not_a_commit(w: CW, capsys, kind: str) -> None:  # noqa: ANN001
+    non_commit(w, kind)
+    before = w.snapshot()
+    r = w.create(capsys, "--base", "odd")
+    message = not_found(w, r, before)
+    assert CAUSE_NOT_COMMIT in message and MISSING in message
+
+
+def test_each_cause_has_its_own_message(w: CW, capsys) -> None:  # noqa: ANN001
+    symbolic(w, "alias")
+    before = w.snapshot()
+    sym = not_found(w, w.create(capsys, "--base", "alias"), before)
+    gone = not_found(w, w.create(capsys, "--base", "no-such"), before)
+    assert CAUSE_SYMBOLIC in sym and CAUSE_MISSING not in sym and CAUSE_NOT_COMMIT not in sym
+    assert CAUSE_MISSING in gone and CAUSE_SYMBOLIC not in gone and CAUSE_NOT_COMMIT not in gone
+    assert MISSING in sym and MISSING in gone
+
+
+@pytest.fixture
+def probe_times_out(monkeypatch: pytest.MonkeyPatch) -> None:
+    def probe(git, common_dir, branch):  # noqa: ANN001, ANN202
+        return GitResult(returncode=-9, stdout=b"", stderr=b"", timed_out=True)
+
+    monkeypatch.setattr(worktrees, "probe_symbolic_branch", probe)
+
+
+@pytest.mark.parametrize(
+    "args", [("--base", "main"), ("--ref", "c1", "--base", "main"), ("--ref", "c1")]
+)
+def test_a_probe_timeout_is_create_failed_not_a_missing_base(
+    w: CW,
+    capsys,  # noqa: ANN001
+    probe_times_out: None,
+    args: tuple[str, ...],
+) -> None:
+    args = tuple(w.shas["c1"] if a == "c1" else a for a in args)
+    before = w.snapshot()
+    r = w.create(capsys, *args)
+    assert r.code != 0 and r.json()["error"]["code"] == "create_failed", (r.out, r.err)
     assert w.count("records") == 0
+    assert w.snapshot() == before
+
+
+def test_the_base_is_read_after_the_mirror_refresh(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    real = Mirror.refresh
+    moved: list[str] = []
+
+    def refresh(self, lease):  # noqa: ANN001, ANN202
+        result = real(self, lease)
+        moved.append(local_commit(w, "main", "during-refresh"))
+        return result
+
+    monkeypatch.setattr(Mirror, "refresh", refresh)
+    rec = ok(w.create(capsys))
+    assert rec["base_sha"] == moved[0] == rec["head_at_create"]
 
 
 # -- --ref --------------------------------------------------------------------------------------
@@ -188,6 +263,14 @@ def test_ref_with_no_usable_base_records_null(w: CW, capsys, problem: str, flags
     rec = ok(w.create(capsys, "--ref", w.shas["c1"], *flags))
     assert (rec["base"], rec["base_sha"]) == (None, None)
     assert rec["head_at_create"] == w.shas["c1"]
+
+
+@pytest.mark.parametrize("kind", ["tree", "tag-object", "missing-object"])
+def test_ref_with_a_non_commit_base_records_null(w: CW, capsys, kind: str) -> None:  # noqa: ANN001
+    non_commit(w, kind)
+    w.repo_cfg["base"] = "odd"
+    rec = ok(w.create(capsys, "--ref", w.shas["c1"]))
+    assert (rec["base"], rec["base_sha"]) == (None, None)
 
 
 def test_ref_with_no_known_default_branch_records_null(w: CW, capsys) -> None:  # noqa: ANN001
