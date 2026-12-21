@@ -94,6 +94,16 @@ Git worktrees, throwaway checkouts, and the mapping from repo ids to local clone
 | D73 | `create --here` derives the repo from the current directory by reading files, then requires normal clone resolution to yield the same common git dir; it refuses inside a wtctl worktree. | A caller that only knows its directory still cannot make wtctl pick a clone the config would not pick, or nest worktrees by accident. |
 | D74 | `remove --wait-idle DURATION` (at most `10m`) locates the tree, waits for the in-use scan to clear, then runs the checks from step 2 (and the step 6 checks again if the wait before step 9 found a process); it never signals. | Processes that are still exiting made teardown fail; waiting changes no verdict, so it needs no new refusal, and running every check after the wait sees what changed during it. The cap, equal to the default `lease_wait`, keeps a mistyped duration from holding a record lease for days. |
 | D75 | Ambiguous choices in local mode are settled by refusing: no override for an unavailable base beyond the existing `--force`, no new reason or forceable check, and `--force` keeps the branch whenever containment fails. | The cost of a wrong refusal is a human `--force`; the cost of a wrong removal is lost work. |
+| D76 | **Worktree setup is opt-in per repo**, with verifyctl's declaration model: a committed `.worktree` file used only under `repos.<id>.setup.enabled`, or a user-config `setup.declaration` used whole instead ([Worktree setup](interface.md#worktree-setup)). This reverses, for opted-in repos only, the rule that repository files never choose commands. | Ports, database names and their seeding are project knowledge that wtctl cannot guess; only the user may let a repository run code. The design guide rule "a tool must never execute untrusted code by default" (section 12) holds: nothing runs by default. The threat model is accidents, not a cheating agent, so scripts are read from the worktree and are not pinned or hashed. |
+| D77 | A declaration has two generators: an integer in a range (optionally skipping ports in use) and a random identifier; scripts are one argv command per event, never a shell string. | These cover ports, database, container, volume and log names. No templates, prefixes or counters until something needs them. |
+| D78 | Values are reserved in the `creating` transaction, in rows that outlive the record. Every value is unique across all reservations. A main-checkout env file must state every listed name once. | One database transaction makes concurrent creates distinct. Requiring the line means wtctl knows the main checkout's value and never issues it, and a misspelled name fails instead of leaving every worktree on the shared default. |
+| D79 | A reservation is released only when teardown succeeded and the record is `removed`, when nothing ever used the values or (scripts disabled) no script could have made anything with them, or by the human-only `release`. | A wrongly kept reservation costs a number; a wrongly released one can hand a live database's name to the next teardown. |
+| D80 | **Teardown takes values only from the record's reservation**, scripts get an environment stripped of every name the main checkout's listed env files assign, and teardown first requires the worktree's env files to hold exactly the reserved values, the main checkout's not to, and the current declaration, which alone decides while the worktree is usable, to exist and add no new name. A failure refuses (`teardown`); `--force` does not override it, `--skip-teardown` removes the worktree without running anything. | A caller's shell with the main env loaded (`DATABASE_URL`), edited or copied env files and a branch that changes its declaration are the ways a script could reach another database. Refusing costs one human command. |
+| D81 | Scripts are read from the worktree being created or removed, also where none exists yet or any more: `pre-create`, `post-remove` and a `pre-remove` without a usable worktree run in an empty private directory from a materialised copy of the one script file (the commit's blob, or a copy saved under the state dir), with the main env names stripped from their environment. Such a script must be self-contained. | Running in the main checkout would run its copy of the script and let it load the main `.env` and drop the main database. |
+| D82 | `--no-bootstrap` disables a record's scripts permanently but still reserves values and writes env files. | The flag means "run none of this commit's code"; without its own values the worktree would use the main checkout's. |
+| D83 | Order: checks on work, confirmation, global `pre-remove`, re-check, repo `pre-remove`, in-use check (where `--wait-idle` waits), deletion, repo `post-remove`, global `post-remove`. A failed `pre-remove` refuses; a failed `post-remove` only keeps the reservation. | A refused or vetoed removal destroys nothing, and a dev server the script stops does not block. While the worktree exists a failed teardown can be retried; afterwards it cannot. |
+| D84 | A setup failure, activation included, runs teardown and keeps the worktree with `setup.state: failed`, never returned as `reused`, to be removed and created again; an interrupt or crash runs no teardown, and reconcile runs no script. | As with `bootstrap_failed`, the caller can inspect before removing. Teardown by a process that no longer knows how far setup got, or by cron, is not safe. |
+| D85 | No new exit code or `error.code`: setup failures are `create_failed` with a `details.cause` (or `bootstrap_failed`); one new refusal reason and check, `teardown`; one new command, `release`. | Every addition appears only for an opted-in repo, so the change is additive. |
 
 ### Decisions changed by local mode
 
@@ -116,6 +126,20 @@ Each row below holds unchanged for a repo with local mode off.
 | D46 (clone fetch URL), D50 (mirror) | none for a repo with no remote; with one, the mirror serves `create` and throwaways only |
 | D47 (submodules) | blocked without a remote; with one, the pointer is vouched for by containment |
 
+### Decisions changed by worktree setup
+
+Each row below holds unchanged for a repo that is not opted in.
+
+| Decision | For an opted-in repo |
+|---|---|
+| D6 (bootstrap), D20 (hooks): commands come from user config only | the repository's `.worktree` chooses setup scripts (D76); hooks are unchanged and still user config only |
+| D7 (env-file copying, copied files exempt by content hash) | the declared env files are copied without `--copy-env`, their listed lines rewritten, their mode preserved, and exempt at removal by path (D78) |
+| D8 (no port allocation) | wtctl reserves ports and names (D77, D78) |
+| D14 (ignored files block) | the declared env files and the ignored output of `post-create` do not block |
+| D74 (`--wait-idle` waits first) | with a `pre-remove` script it waits at the in-use check after the script (D83) |
+
+The shared rule that repository files do not choose what a tool runs (design guide sections 5 and 12) needs the opted-in exception recorded in `awkit-docs`, with its conditions: per-repo opt-in and user override.
+
 ## Open topics resolved
 
 | Topic (architecture §20) | Resolution |
@@ -123,7 +147,7 @@ Each row below holds unchanged for a repo with local mode off.
 | Worktree location | D1, D30; [Locations](interface.md#locations) |
 | Branch naming | D2, D3, D4; [Create order](interface.md#create-order) |
 | Dependency bootstrap | D6; [Bootstrap](interface.md#bootstrap) |
-| Port/container isolation | D8: out of scope for v1 |
+| Port/container isolation | D8: out of scope for v1; 1.x adds opt-in [Worktree setup](interface.md#worktree-setup) (D76 to D85) |
 | Env-file copying | D7; [Bootstrap](interface.md#bootstrap) step 2 |
 | Dangling worktree recovery | D32, D37, D52; [Reconcile](interface.md#reconcile): wtctl rewrites the two pointers itself (never `git worktree repair` or `git worktree prune`), never deletes files or branches |
 | Cleanup policy | Worktrees only on explicit `remove`; throwaways by `prune --throwaways` with `throwaway.max_age` (off by default); tombstones after `tombstone_days` |

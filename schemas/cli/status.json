@@ -28,6 +28,7 @@
         "held",
         "dirty",
         "unpushed",
+        "teardown",
         null
       ],
       "description": "The refusal remove would give (first by precedence), or null."
@@ -71,6 +72,9 @@
     },
     "ignored_deletions": {
       "$ref": "../defs.json#/$defs/ignored_deletions"
+    },
+    "setup": {
+      "$ref": "../defs.json#/$defs/setup"
     }
   },
   "additionalProperties": false,
@@ -106,7 +110,8 @@
               "in_use",
               "held",
               "dirty",
-              "unpushed"
+              "unpushed",
+              "teardown"
             ]
           }
         }

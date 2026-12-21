@@ -144,7 +144,8 @@
         "unlinked",
         "not_owned",
         "main_worktree",
-        "locked"
+        "locked",
+        "teardown"
       ]
     },
     "error_code": {
@@ -196,7 +197,8 @@
         "integrity",
         "locked",
         "baseline",
-        "fetch"
+        "fetch",
+        "teardown"
       ]
     },
     "forceable_check": {
@@ -1511,6 +1513,91 @@
             }
           ],
           "description": "Side branches committed in this worktree and not pushed (unpushed). In local mode: side branches not contained in the local base, and commits that removal would leave without a reference."
+        },
+        "teardown": {
+          "type": "object",
+          "properties": {
+            "status": {
+              "enum": [
+                "pass",
+                "fail",
+                "skipped"
+              ]
+            },
+            "details": {
+              "type": "array",
+              "items": {
+                "type": "object",
+                "additionalProperties": false,
+                "required": [
+                  "cause",
+                  "name",
+                  "file"
+                ],
+                "properties": {
+                  "cause": {
+                    "enum": [
+                      "declaration_missing",
+                      "declaration_invalid",
+                      "variables_changed",
+                      "env_mismatch",
+                      "value_in_main",
+                      "script_failed",
+                      "record_live"
+                    ]
+                  },
+                  "name": {
+                    "type": [
+                      "string",
+                      "null"
+                    ]
+                  },
+                  "file": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-untrusted": true
+                  }
+                }
+              },
+              "description": "What failed; empty unless status is fail."
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "status",
+            "details"
+          ],
+          "allOf": [
+            {
+              "if": {
+                "properties": {
+                  "status": {
+                    "enum": [
+                      "fail",
+                      "warn"
+                    ]
+                  }
+                }
+              },
+              "then": {
+                "properties": {
+                  "details": {
+                    "minItems": 1
+                  }
+                }
+              },
+              "else": {
+                "properties": {
+                  "details": {
+                    "maxItems": 0
+                  }
+                }
+              }
+            }
+          ],
+          "description": "Setup teardown preconditions (refusal teardown)."
         }
       },
       "additionalProperties": false,
@@ -1808,6 +1895,10 @@
           ],
           "x-untrusted": true,
           "description": "Untrusted: the last failure's message, which may quote git or the file system."
+        },
+        "setup": {
+          "$ref": "#/$defs/setup",
+          "description": "Only for a record made with worktree setup (interface: Worktree setup)."
         }
       },
       "additionalProperties": false,
@@ -2277,7 +2368,8 @@
             "unlinked",
             "clone_missing",
             "moved_clone",
-            "fetch_failed"
+            "fetch_failed",
+            "reservation_held"
           ]
         },
         "id": {
@@ -2351,6 +2443,21 @@
             null
           ],
           "description": "gone: absent (the clone's admin entry was already gone; nothing was deleted). Other kinds: null or omitted."
+        },
+        "repo": {
+          "$ref": "#/$defs/repo_id"
+        },
+        "teardown": {
+          "$ref": "#/$defs/teardown_state"
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setup_value"
+          }
+        },
+        "commands": {
+          "$ref": "#/$defs/setup_commands"
         }
       },
       "required": [
@@ -2591,9 +2698,28 @@
               "message"
             ]
           }
+        },
+        {
+          "if": {
+            "properties": {
+              "kind": {
+                "const": "reservation_held"
+              }
+            }
+          },
+          "then": {
+            "required": [
+              "id",
+              "repo",
+              "path",
+              "teardown",
+              "values",
+              "commands"
+            ]
+          }
         }
       ],
-      "description": "A reconcile report. gone: id, path, admin_entry: absent, and branch when a created branch was kept (an owned missing record whose admin entry was already gone, marked gone after the grace period with nothing to delete); gone_with_unpushed: id, branch, tip (the record is gone, its unpushed branch kept); kept_unpushed: id, tip (null when the entry's HEAD cannot be read), message (an admin entry kept because its HEAD is neither reachable from a local branch nor pushed, it holds submodule git dirs or per-worktree refs, or its HEAD reflog names an unpushed commit since the recorded start; tip is the entry's HEAD or that commit); adopted_gone: id, path (an adopted record marked gone after the grace period); adopted_after_crash: id, path (a creating worktree whose creator died, found intact and made active); abandoned: id, path, and branch when a created branch was kept (a creating record whose creator died and that could not be reclaimed: gone if its path was absent, else left creating for a human forget, or skipped because a process is in its planned path; or made partial, with a message, when its worktree is intact but its baseline cannot be computed in full or when a mount covers its path and the clone has an admin entry naming it (action abandon_unplaced); the changes list shows which); stray: path, kind_of (a throwaway directory with no live record, a leftover *.wtctl-tmp-* clone directory, or an orphaned mirror; never deleted); unlinked: id, path; clone_missing: id, clone_path (null when the record has none); moved_clone: id, clone_path (the record is clone_missing; a re-resolved clone at clone_path names the record's path; reconcile changes nothing else, and a human re-attaches the record with baseline accept); fetch_failed: clone_path, message."
+      "description": "A reconcile report. gone: id, path, admin_entry: absent, and branch when a created branch was kept (an owned missing record whose admin entry was already gone, marked gone after the grace period with nothing to delete); gone_with_unpushed: id, branch, tip (the record is gone, its unpushed branch kept); kept_unpushed: id, tip (null when the entry's HEAD cannot be read), message (an admin entry kept because its HEAD is neither reachable from a local branch nor pushed, it holds submodule git dirs or per-worktree refs, or its HEAD reflog names an unpushed commit since the recorded start; tip is the entry's HEAD or that commit); adopted_gone: id, path (an adopted record marked gone after the grace period); adopted_after_crash: id, path (a creating worktree whose creator died, found intact and made active); abandoned: id, path, and branch when a created branch was kept (a creating record whose creator died and that could not be reclaimed: gone if its path was absent, else left creating for a human forget, or skipped because a process is in its planned path; or made partial, with a message, when its worktree is intact but its baseline cannot be computed in full or when a mount covers its path and the clone has an admin entry naming it (action abandon_unplaced); the changes list shows which); stray: path, kind_of (a throwaway directory with no live record, a leftover *.wtctl-tmp-* clone directory, or an orphaned mirror; never deleted); unlinked: id, path; clone_missing: id, clone_path (null when the record has none); moved_clone: id, clone_path (the record is clone_missing; a re-resolved clone at clone_path names the record's path; reconcile changes nothing else, and a human re-attaches the record with baseline accept); fetch_failed: clone_path, message. reservation_held: id, repo, path, teardown, values, commands (reserved setup values whose record is not live; reported until a human releases them)."
     },
     "pre_hook_entry": {
       "type": "object",
@@ -2866,6 +2992,31 @@
           },
           "additionalProperties": false,
           "required": []
+        },
+        "setup": {
+          "type": "object",
+          "description": "Worktree setup (interface: Worktree setup). Designed for a later 1.x release.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Use the committed .worktree file."
+            },
+            "declaration": {
+              "oneOf": [
+                {
+                  "$ref": "setup.json"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Used instead of the file; needs no enable."
+            }
+          },
+          "additionalProperties": false,
+          "required": []
         }
       },
       "additionalProperties": false,
@@ -2982,6 +3133,241 @@
         "count",
         "paths"
       ]
+    },
+    "setup_value": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "name",
+        "file",
+        "value"
+      ],
+      "properties": {
+        "name": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "null in a create dry run; [masked] in hook payloads."
+        }
+      },
+      "description": "A reserved value of one variable."
+    },
+    "setup_commands": {
+      "type": "object",
+      "additionalProperties": false,
+      "description": "Commands by event; untrusted (repository-chosen).",
+      "properties": {
+        "pre-create": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "timeout"
+          ],
+          "properties": {
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              }
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        },
+        "post-create": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "timeout"
+          ],
+          "properties": {
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              }
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        },
+        "pre-remove": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "timeout"
+          ],
+          "properties": {
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              }
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        },
+        "post-remove": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "run",
+            "timeout"
+          ],
+          "properties": {
+            "run": {
+              "type": "array",
+              "items": {
+                "type": "string",
+                "x-untrusted": true
+              }
+            },
+            "timeout": {
+              "type": "integer",
+              "minimum": 1,
+              "maximum": 86400
+            }
+          }
+        }
+      }
+    },
+    "setup_result": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "event",
+        "exit",
+        "duration_ms",
+        "timed_out",
+        "output_tail",
+        "log"
+      ],
+      "properties": {
+        "event": {
+          "enum": [
+            "pre-create",
+            "post-create",
+            "pre-remove",
+            "post-remove"
+          ]
+        },
+        "exit": {
+          "type": [
+            "integer",
+            "null"
+          ],
+          "description": "null: killed, timed out or not started."
+        },
+        "duration_ms": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "timed_out": {
+          "type": "boolean"
+        },
+        "output_tail": {
+          "type": "string",
+          "x-untrusted": true
+        },
+        "log": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/abs_path"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        }
+      }
+    },
+    "teardown_state": {
+      "enum": [
+        "none",
+        "done",
+        "failed",
+        "skipped"
+      ]
+    },
+    "setup": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "state",
+        "scripts",
+        "values",
+        "commands",
+        "teardown",
+        "results",
+        "last_refusal"
+      ],
+      "properties": {
+        "state": {
+          "enum": [
+            "pending",
+            "ok",
+            "failed",
+            "interrupted"
+          ]
+        },
+        "scripts": {
+          "type": "boolean",
+          "description": "false: created with --no-bootstrap."
+        },
+        "values": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setup_value"
+          }
+        },
+        "commands": {
+          "$ref": "#/$defs/setup_commands"
+        },
+        "teardown": {
+          "$ref": "#/$defs/teardown_state"
+        },
+        "results": {
+          "type": "array",
+          "items": {
+            "$ref": "#/$defs/setup_result"
+          }
+        },
+        "last_refusal": {
+          "oneOf": [
+            {
+              "$ref": "#/$defs/refusal_reason"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The refusal that stopped a removal after pre-remove ran."
+        }
+      }
     }
   }
 }
