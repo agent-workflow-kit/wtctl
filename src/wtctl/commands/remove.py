@@ -10,12 +10,14 @@ from __future__ import annotations
 from .. import remover
 from ..context import Context, Result
 from ..errors import UsageError
+from ..idlewait import wait_idle_arg
 from ..state import check_holder
 from ..throwaway_remove import RemoveOptions, ThrowawayRemover
 from . import status
 
 
 def run(ctx: Context) -> Result:
+    wait = wait_idle_arg(ctx.args.wait_idle)  # --dry-run accepts and ignores it
     if ctx.dry_run:
         data = {**status.collect(ctx), "dry_run": True}
         return Result(data, human=status.human(data))
@@ -28,6 +30,7 @@ def run(ctx: Context) -> Result:
     if record["object_type"] == "throwaway":
         if a.merged_head or a.holder or a.force or a.keep_branch:
             raise UsageError("--merged-head, --holder, --force and --keep-branch are for worktrees")
-        throwaway = RemoveOptions(opts.hook_flags, opts.override_escalation)
+        throwaway = RemoveOptions(opts.hook_flags, opts.override_escalation, wait)
         return ThrowawayRemover(ctx, record["id"], throwaway).run()
+    opts.wait_idle = wait
     return remover.Remover(ctx, opts, record["id"]).run()

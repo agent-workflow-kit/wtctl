@@ -29,6 +29,7 @@ from . import (
     fsafe,
     fsafe_child,
     hooks,
+    idlewait,
     linkcheck,
     reconcile_probe,
     removal_content,
@@ -62,6 +63,7 @@ class Options:
     force: bool
     override_escalation: bool
     hook_flags: dict[str, list[str]]
+    wait_idle: int = 0  # seconds
 
 
 def _escape(text: str) -> str:
@@ -111,7 +113,10 @@ class Remover:
         self.tips: Tips | None = None
         self.merged_verified = False
         self.step6: dict[str, set[str]] = {}
+        self.step6_failed: dict[str, set[str]] = {}  # what --force overrode at step 6
         self.flipped = False  # this command moved the record to `partial`
+        self.idle = idlewait.IdleWait(ctx, opts.wait_idle)
+        self.waited = False  # the wait before step 9 found a process
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -133,13 +138,7 @@ class Remover:
         return rec
 
     def _locked(self, rec: Record) -> Result:
-        self.rec = rec
-        if rec["admin_dir"] is None and rec["state"] != "creating":
-            raise self._refuse("main_worktree", f"{rec['path']} is the clone's main worktree")
-        if rec["state"] not in ("active", "partial"):
-            raise self._refuse("unlinked", f"{rec['id']} is {rec['state']}, not active")
-        if not rec["owned"] or rec["state"] == "partial":
-            self.ctx.require_human()
+        self._resolved(rec)
         self.settings = self.config.repo(rec["repo"])
         self._status(rec)
         if rec["state"] == "partial" and rec["dir_id"] is None:
@@ -149,6 +148,16 @@ class Remover:
             rec = self.rec = rebound
             self._status(rec)
         return self._normal(rec)
+
+    def _resolved(self, rec: Record) -> None:
+        """Step 1: what the record itself refuses."""
+        self.rec = rec
+        if rec["admin_dir"] is None and rec["state"] != "creating":
+            raise self._refuse("main_worktree", f"{rec['path']} is the clone's main worktree")
+        if rec["state"] not in ("active", "partial"):
+            raise self._refuse("unlinked", f"{rec['id']} is {rec['state']}, not active")
+        if not rec["owned"] or rec["state"] == "partial":
+            self.ctx.require_human()
 
     def _status(self, rec: Record) -> None:
         self.st = Status(self.ctx, rec)
@@ -247,17 +256,55 @@ class Remover:
 
     # -- the normal flow ----------------------------------------------------------------------
 
+    def _await_located(self, rec: Record) -> Record:
+        """``--wait-idle``: wait for a worktree that passes integrity, then read the record again,
+        so every step from 2 on runs on what is there after the wait."""
+        if not self.idle.pending or rec["dir_id"] is None:
+            return rec
+        _, links = removal_integrity.integrity_check(self.state, rec, self.git)
+        if links is None:
+            return rec
+        self.idle.wait(rec, self._check_lease)
+        fresh = self._fresh()
+        self._resolved(fresh)
+        self._status(fresh)
+        return fresh
+
+    def _pointers_gone(self, rec: Record) -> bool:
+        """A ``partial`` record that step 2 routes to :meth:`_finish_partial`."""
+        if rec["state"] != "partial" or rec["dir_id"] is None:
+            return False
+        check, links = removal_integrity.integrity_check(self.state, rec, self.git)
+        if links is not None or check["details"][0]["step"] not in (
+            removal_status.PARTIAL_FALLBACK_STEPS
+        ):
+            return False
+        self.st.checks["integrity"] = check
+        return True
+
+    def _await_partial(self, rec: Record) -> Record:
+        """``--wait-idle`` for a ``partial`` record without pointers: wait when the remaining
+        directory is verified, then read the record again. The caller routes it anew, since the
+        pointers may be back."""
+        if not self.idle.pending:
+            return rec
+        probe = Status(self.ctx, rec)
+        probe.partial_worktree_unlinked()
+        if probe.checks.get("integrity", {}).get("status") != "pass":
+            return rec
+        self.idle.wait(rec, self._check_lease)
+        fresh = self._fresh()
+        self._resolved(fresh)
+        self._status(fresh)
+        return fresh
+
     def _normal(self, rec: Record) -> Result:
-        st = self.st
-        if rec["state"] == "partial" and rec["dir_id"] is not None:
-            check, links = removal_integrity.integrity_check(self.state, rec, self.git)
-            if (
-                links is None
-                and rec["state"] == "partial"
-                and check["details"][0]["step"] in removal_status.PARTIAL_FALLBACK_STEPS
-            ):
-                st.checks["integrity"] = check
+        rec = self._await_located(rec)
+        if self._pointers_gone(rec):
+            rec = self._await_partial(rec)
+            if self._pointers_gone(rec):
                 return self._finish_partial(rec)
+        st = self.st
         self._gates(st, recheck=False)
         if rec["state"] == "partial":
             self.warnings.append(
@@ -352,6 +399,7 @@ class Remover:
             )
         self.overridden += failed
         self.overridden = [n for n in removal_status.FORCEABLE if n in self.overridden]
+        self.step6_failed = {n: _details_key(self.checks[n]["details"]) for n in failed}
         for name in (*RECHECKED, "held"):
             self.step6[name] = _details_key(self.checks[name]["details"])
         self.step6["nested_repos"] = _details_key(
@@ -450,7 +498,8 @@ class Remover:
 
     def _recheck(self) -> Status:
         """Step 9 before any deletion: the checks again, under the per-clone lease. A failure
-        that is new since step 6 refuses even under ``--force``."""
+        that is new since step 6 refuses even under ``--force``. After a wait for a process
+        (``self.waited``), every step 6 check runs again first."""
         st = Status(self.ctx, self._fresh_record())
         st.git = self.git
         st.budget = self.budget
@@ -459,6 +508,8 @@ class Remover:
         for w in st.warnings:
             if w not in self.warnings:
                 self.warnings.append(w)
+        if self.waited:
+            self._content_after_wait(st)
         inp = self._inputs(st)
         try:
             head = removal_content.head_sha(inp)
@@ -510,6 +561,38 @@ class Remover:
             raise self._refuse("unpushed", f"HEAD of {self.rid} moved after the checks")
         return st
 
+    def _content_after_wait(self, st: Status) -> None:
+        """A process that was waited for may have written anything, also where step 9 does not
+        look: run the step 6 checks again and refuse what was not already overridden."""
+        inp = self._inputs(st)
+        inp.budget = fsafe_child.Budget()  # the walks of step 9 keep theirs
+        inp.warnings = []
+        try:
+            results = removal_content.run_all(inp)
+        except fsafe.FsafeError as exc:
+            raise self._unlinked(
+                f"{_escape(self.rec['path'])} changed while it was re-checked ({exc.kind})"
+            ) from exc
+        self.warnings += [w for w in inp.warnings if w not in self.warnings]
+        new: dict[str, dict[str, Any]] = {}
+        for name in (*DIRTY, *UNPUSHED):
+            res = results[name]
+            if res["status"] not in ("pass", "fail"):
+                raise WtctlError("internal", f"the check {name} could not run at the re-check")
+            if res["status"] != "fail":
+                continue
+            known = self.step6_failed.get(name, set())
+            added = [d for d in res["details"] if json.dumps(d, sort_keys=True) not in known]
+            if added:
+                new[name] = {"status": "fail", "details": added}
+        if new:
+            self.checks.update(new)
+            dirty = any(n in DIRTY for n in new)
+            raise self._refuse(
+                "dirty" if dirty else "unpushed",
+                f"{self.rid} changed while it was waited for: new findings",
+            )
+
     def _fresh_record(self) -> Record:
         rec = self.state.get_record(self.rid)
         if rec is None or rec["state"] not in LIVE_STATES:
@@ -518,6 +601,8 @@ class Remover:
 
     def _delete_normal(self) -> Result:
         rec = self.rec
+        # before the clone lease: it is never held waiting
+        self.waited = self.idle.wait(rec, self._check_lease)
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             st9 = self._recheck()
             rec = st9.record
