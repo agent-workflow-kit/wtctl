@@ -35,7 +35,7 @@ from pydantic import (
 )
 
 from .actor import sanitize_user
-from .errors import WtctlError
+from .errors import UsageError, WtctlError
 
 MAX_FILE_BYTES = 1024 * 1024
 MAX_YAML_DEPTH = 64
@@ -229,7 +229,10 @@ class RepoCreate(_Model):
 class RepoConfig(_Model):
     clone: Dir | None = None
     clone_url: NonEmpty | None = None
-    remote: Annotated[StrictStr, StringConstraints(pattern=r"^[A-Za-z0-9._-]+\Z")] = "origin"
+    remote: Annotated[StrictStr, StringConstraints(pattern=r"^[A-Za-z0-9._-]+\Z")] | None = (
+        "origin"  # None: no remote (_check_no_remote)
+    )
+    local_mode: StrictBool = False
     worktree_root: Dir | None = None
     auto_clone: StrictBool | None = None
     base: NonEmpty | None = None
@@ -247,7 +250,8 @@ class RepoSettings:
     repo_id: str
     clone: str | None
     clone_url: str | None
-    remote: str
+    remote: str | None
+    local_mode: bool
     worktree_root: str
     auto_clone: bool
     base: str | None
@@ -256,6 +260,16 @@ class RepoSettings:
     bootstrap: RepoBootstrap
     disposable: list[str]
     allow_filters: list[str]
+
+    def require_remote(self) -> str:
+        """The remote's name; a usage error for a repo configured with ``remote: null``."""
+        # TODO(#119): clone resolution, create, adopt and throwaways without a remote.
+        if self.remote is None:
+            raise UsageError(
+                f"repos.{self.repo_id} has no remote (remote: null): "
+                "this command does not support such a repo yet"
+            )
+        return self.remote
 
 
 class Config(_Model):
@@ -325,8 +339,11 @@ class Config(_Model):
             clone=rc.clone,
             clone_url=rc.clone_url,
             remote=rc.remote,
+            local_mode=rc.local_mode,
             worktree_root=rc.worktree_root or self.effective_worktree_root,
-            auto_clone=self.auto_clone if rc.auto_clone is None else rc.auto_clone,
+            # without a remote there is nothing to clone from, whatever the global says
+            auto_clone=rc.remote is not None
+            and (self.auto_clone if rc.auto_clone is None else rc.auto_clone),
             base=rc.base,
             branch_template=rc.branch_template or self.branch_template,
             copy_env=list(rc.copy_env),
@@ -690,6 +707,35 @@ def _check_roots(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> None:
             )
 
 
+# ---------------------------------------------------------------- no remote
+
+
+def _check_no_remote(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> None:
+    """``repos.<id>.remote: null`` needs the keys that stand in for the remote. A rule across
+    keys, so it holds for the merged config only: drop-ins may each set a part of a repo."""
+    for repo_id, rc in cfg.repos.items():
+        if rc.remote is not None:
+            continue
+        wrong = [
+            need
+            for need, bad in (
+                ("a local/<name> repo id", not repo_id.startswith("local/")),
+                ("local_mode: true", not rc.local_mode),
+                ("clone", rc.clone is None),
+                ("base", rc.base is None),
+                ("clone_url to be null", rc.clone_url is not None),
+                ("auto_clone not to be true", rc.auto_clone is True),
+            )
+            if bad
+        ]
+        if wrong:
+            keys = ("repos", repo_id, "remote")
+            raise _invalid(
+                f"{_source_of(layers, keys)}: repos.{repo_id}.remote: null (no remote) "
+                f"requires {', '.join(wrong)}"
+            )
+
+
 # ---------------------------------------------------------------- public API
 
 
@@ -725,6 +771,7 @@ def load_config(config_path: str | None) -> Config:
 
     cfg = _validate(merged, "configuration")
     _check_roots(cfg, layers)
+    _check_no_remote(cfg, layers)
     return cfg
 
 

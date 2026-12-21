@@ -155,6 +155,17 @@ def run(ctx: Context) -> Result:
             }
         )
 
+    for repo_id, rc in sorted(cfg.repos.items()):
+        if rc.local_mode and rc.base is None:  # no remote: base is required, so it has one
+            warnings.append(
+                {
+                    "code": "local_mode_no_base",
+                    "key": f"repos.{repo_id}.base",
+                    "message": "local_mode without a base: a record with no recorded base "
+                    "cannot be removed without --force",
+                }
+            )
+
     git = _check_git(ctx, cfg.git_bin)
 
     data: dict[str, Any] = {

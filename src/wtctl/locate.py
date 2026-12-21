@@ -455,7 +455,7 @@ class Resolver:
     def _verify(self, path: str, repo_id: str, *, allow_includes: bool = True) -> Verified:
         s = self.config.repo(repo_id)
         return verify_clone(
-            self.git, path, repo_id, remote=s.remote, clone_url=s.clone_url,
+            self.git, path, repo_id, remote=s.require_remote(), clone_url=s.clone_url,
             allow_includes=allow_includes,
         )  # fmt: skip
 
@@ -586,7 +586,10 @@ class Resolver:
         ``clone``, creates it there).
         """
         urls.validate_repo_id(repo_id)
-        if self.config.repo(repo_id).clone:
+        settings = self.config.repo(repo_id)
+        # before anything: no URL may ever be built from the id of a repo with no remote
+        settings.require_remote()
+        if settings.clone:
             res = self._from_config(repo_id)
             return res, res is None
         return (self._from_record(repo_id) or self._discover(repo_id)), False
@@ -764,7 +767,7 @@ class Resolver:
         # The parent must still be the directory that was opened without following links.
         if not os.path.samestat(os.fstat(pfd), os.stat(ppath)):
             raise WtctlError("clone_failed", f"{ppath} changed while cloning")
-        remote = self.config.repo(repo_id).remote
+        remote = self.config.repo(repo_id).require_remote()
         auth = self._auth(url)
         with private_dir() as p:
             r = run_network_git(
