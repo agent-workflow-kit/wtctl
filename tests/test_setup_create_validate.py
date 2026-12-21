@@ -278,3 +278,86 @@ def test_validate_with_a_user_declaration_ignores_the_file(
     commit_in_clone(w, {".worktree": "garbage: [", ".gitignore": ".env.local\n"})
     opt_in(w, declaration=DECL)
     assert validate_cfg(w, capsys).code == 0
+
+
+# -- a check-ignore failure, local mode with the declaration, a moved branch --------------------
+
+
+def _break_check_ignore(monkeypatch: pytest.MonkeyPatch) -> None:
+    from wtctl.gateway import GitResult
+    from wtctl.hardgit import Git
+
+    real = Git.run
+
+    def run(self: Git, args: Any, **kw: Any) -> Any:
+        if args[0] == "check-ignore":
+            return GitResult(128, b"", b"fatal: broken")
+        return real(self, args, **kw)
+
+    monkeypatch.setattr(Git, "run", run)
+
+
+def test_a_check_ignore_failure_refuses_the_create_with_the_env_file_cause(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    push_files(w, {".worktree": json.dumps(DECL), ".gitignore": ".env.local\n"})
+    opt_in(w)
+    _break_check_ignore(monkeypatch)
+    r = w.create(capsys, "--name", "brokenignore")
+    assert r.code == 12 and cause(r) == "env_file"
+    assert_nothing_left(w)
+
+
+def test_a_check_ignore_failure_is_a_validate_error_not_a_warning(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    commit_in_clone(w, {".worktree": json.dumps(DECL), ".gitignore": ".env.local\n"})
+    opt_in(w)
+    _break_check_ignore(monkeypatch)
+    r = validate_cfg(w, capsys)
+    assert r.code == 2
+    assert r.json()["error"]["code"] == "config_invalid"
+
+
+def test_local_mode_reads_the_declaration_of_a_local_only_base_commit(
+    w: CW, capsys: pytest.CaptureFixture[str]
+) -> None:
+    """The declaration comes from the commit the worktree starts at: with local mode that is a
+    commit the remote never had, and a bad ``.gitignore`` in it refuses the create."""
+    w.repo_cfg["local_mode"] = True
+    opt_in(w)
+    commit_in_clone(w, {".worktree": json.dumps(DECL), ".gitignore": "other\n"})
+    r = w.create(capsys, "--name", "localbad")
+    assert r.code == 12 and cause(r) == "env_file", r.out
+    assert_nothing_left(w)
+    commit_in_clone(w, {".gitignore": ".env.local\n"})
+    r = w.create(capsys, "--name", "localgood")
+    assert r.code == 0, r.out
+
+
+def test_a_branch_that_moved_after_the_declaration_was_read_fails_the_create_and_unwinds(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl.commands.create import Creator
+
+    real = Creator._load_setup
+    moved_to = w.g(["rev-parse", "local-b~1"])
+    assert moved_to != w.g(["rev-parse", "local-b"])
+
+    def load_then_move(self: Creator, plan: Any, lease: Any) -> None:
+        real(self, plan, lease)
+        w.g(["update-ref", "refs/heads/local-b", moved_to])
+
+    monkeypatch.setattr(Creator, "_load_setup", load_then_move)
+    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["x"]}}})
+    r = w.create(capsys, "--name", "moved", "--branch", "local-b")
+    assert r.code == 12 and cause(r) == "setup_declaration", r.out
+    assert w.count("records") == 0
+    assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
+    assert w.g(["rev-parse", "local-b"]) == moved_to  # the branch is not ours to move back
+
+
+def test_a_branch_that_did_not_move_creates(w: CW, capsys: pytest.CaptureFixture[str]) -> None:
+    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["x"]}}})
+    r = w.create(capsys, "--name", "stays", "--branch", "local-b")
+    assert r.code == 0, r.out

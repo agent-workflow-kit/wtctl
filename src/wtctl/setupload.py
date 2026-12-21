@@ -21,23 +21,23 @@ from __future__ import annotations
 
 import os
 import re
-import unicodedata
 from dataclasses import dataclass, field
 from typing import Any
 
 from pydantic import ValidationError
 
-from .config import RepoSettings, _describe, _parse_yaml
+from .config import RepoSettings, describe_validation_error, parse_yaml
 from .errors import WtctlError
 from .gitsetup import private_dir
 from .hardgit import Git
-from .locate import NotAClone, _check_layout, _lstat_gitdir, open_dir_nofollow
+from .locate import NotAClone, check_clone_gitdir
 from .output import escape_control
 from .setupdecl import (
     MAX_DECLARATION_BYTES,
     SetupDeclaration,
     check_lease_wait,
     check_token_names,
+    fold_name,
     script_path,
 )
 
@@ -69,7 +69,7 @@ class SetupError(Exception):
 @dataclass(frozen=True)
 class ScriptFile:
     path: str  # relative path in the commit
-    data: bytes
+    blob: str  # the blob's object id; its bytes are not read here
 
 
 @dataclass
@@ -77,7 +77,7 @@ class LoadedSetup:
     declaration: SetupDeclaration
     source: str  # "repos.<id>.setup.declaration" or ".worktree"
     commit: str
-    # TODO(#130): saved copies of these blobs are kept with the reservation
+    # todo(#130): read and save script blobs (their saved copies are kept with the reservation)
     script_files: dict[str, ScriptFile] = field(default_factory=dict)
 
 
@@ -86,9 +86,7 @@ def _shown(text: str, limit: int = 120) -> str:
     return text if len(text) <= limit else text[:limit] + "..."
 
 
-def _fold(name: str) -> str:
-    """Names a case-insensitive or normalizing file system could treat as one."""
-    return unicodedata.normalize("NFC", name).casefold()
+_fold = fold_name  # the commit's tree entries are compared the way env files are
 
 
 # --------------------------------------------------------------------------------------------
@@ -147,13 +145,17 @@ class CommitTree:
         self._trees[key] = entries
         return entries
 
-    def blob(self, sha: str, limit: int, what: str, cause: str) -> bytes:
-        """A blob's bytes; larger than ``limit`` is refused before it is read."""
+    def check_size(self, sha: str, limit: int, what: str, cause: str) -> None:
+        """Refuse a blob larger than ``limit`` without reading it."""
         if not _SHA.fullmatch(sha):
             raise SetupError("not a blob object id", CAUSE_UNREADABLE)
         size = self._run(["cat-file", "-s", sha], what).strip()
         if not size.isdigit() or int(size) > limit:
             raise SetupError(f"{what} is larger than {limit} bytes", cause)
+
+    def blob(self, sha: str, limit: int, what: str, cause: str) -> bytes:
+        """A blob's bytes; larger than ``limit`` is refused before it is read."""
+        self.check_size(sha, limit, what, cause)
         return self._run(["cat-file", "blob", sha], what)
 
     def lookup(self, path: str) -> TreeEntry | None:
@@ -189,12 +191,12 @@ def parse_declaration(label: str, data: bytes) -> SetupDeclaration:
     except UnicodeDecodeError:
         raise SetupError(f"{label}: not valid UTF-8") from None
     try:
-        raw = _parse_yaml(label, text)
+        raw = parse_yaml(label, text)
         return SetupDeclaration.model_validate(raw)
     except WtctlError as exc:  # config_invalid from the loader
         raise SetupError(exc.message) from None
     except ValidationError as exc:
-        raise SetupError(_describe(exc, label).message) from None
+        raise SetupError(describe_validation_error(exc, label).message) from None
 
 
 def read_committed(tree: CommitTree) -> bytes | None:
@@ -212,7 +214,8 @@ def read_committed(tree: CommitTree) -> bytes | None:
 
 def read_script_files(tree: CommitTree, decl: SetupDeclaration) -> dict[str, ScriptFile]:
     """The commit's blob of every ``pre-create`` and ``post-remove`` script whose ``run[0]`` is a
-    relative path with a ``/``: a regular file of at most 1 MiB, never a symlink."""
+    relative path with a ``/``: a regular file of at most 1 MiB, never a symlink. Only the
+    lookup, the type and the size are checked; the bytes are read by #130."""
     found: dict[str, ScriptFile] = {}
     for event in SCRIPT_EVENTS_FROM_COMMIT:
         script = decl.scripts_by_event().get(event)
@@ -227,8 +230,9 @@ def read_script_files(tree: CommitTree, decl: SetupDeclaration) -> dict[str, Scr
                 f"scripts.{event}.run[0] ({_shown(script.run[0])}) is not a regular file of the "
                 "commit"
             )
-        data = tree.blob(entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION)
-        found[event] = ScriptFile(rel, data)
+        tree.check_size(entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION)
+        # todo(#130): read and save script blobs
+        found[event] = ScriptFile(rel, entry.sha)
     return found
 
 
@@ -293,6 +297,13 @@ def check_env_files(tree: CommitTree, files: list[str]) -> None:
     is not negated, and no parent directory ignored)."""
     if not files:
         return
+    for file in files:
+        if any(comp.startswith(":") for comp in file.split("/")):
+            # pathspec magic (``:(top)``, ``:/``, ``:!``, ``:(glob)``): refused here as well as
+            # in the declaration, and git runs with literal pathspecs besides
+            raise SetupError(
+                f"env file {_shown(file)} has a component that starts with ':'", CAUSE_ENV_FILE
+            )
     needed: dict[str, str] = {}  # directory -> .gitignore blob
     for file in files:
         for directory, sha in _walk(tree, file):
@@ -321,7 +332,9 @@ def check_env_files(tree: CommitTree, files: list[str]) -> None:
             overrides=[("core.excludesFile", "/dev/null")],
         )
         if res.returncode not in (0, 1) or res.timed_out:
-            raise SetupError("git check-ignore failed", CAUSE_UNREADABLE)
+            # the layout was made and the commit read: git failing on the declared paths is a
+            # problem of the env files, not an unreadable repository
+            raise SetupError("git check-ignore failed on the env files", CAUSE_ENV_FILE)
         matched = _parse_check_ignore(bytes(res.stdout))
     _judge(files, matched, written)
 
@@ -414,27 +427,10 @@ def load_setup(
 def clone_git_dir(clone: str) -> str:
     """The ``.git`` directory of a clone path, checked as ``locate`` checks a clone (a real
     directory, no ``commondir`` or alternates); raises :class:`SetupError` (``unreadable``)."""
-    real = os.path.realpath(clone)
-    if "\n" in real or "\0" in real:
-        raise SetupError("the clone path contains a newline", CAUSE_UNREADABLE)
-    gitdir = os.path.join(real, ".git")
     try:
-        before = _lstat_gitdir(gitdir)
-        fd = open_dir_nofollow(gitdir)
-        try:
-            opened = os.fstat(fd)
-            if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
-                raise NotAClone("the clone changed while it was being examined")
-            _check_layout(fd, allow_includes=True)
-        finally:
-            os.close(fd)
+        return check_clone_gitdir(clone)
     except NotAClone as exc:
         raise SetupError(exc.message, CAUSE_UNREADABLE) from None
-    except OSError as exc:
-        raise SetupError(
-            f"cannot open the clone's .git ({exc.strerror})", CAUSE_UNREADABLE
-        ) from None
-    return gitdir
 
 
 def resolve_head(git: Git, git_dir: str) -> str:

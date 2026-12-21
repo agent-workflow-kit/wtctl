@@ -264,6 +264,64 @@ def test_check_ignore_is_hardened(w: World) -> None:
     assert not marker.exists()
 
 
+MAGIC = [":(top)x", ":/x", ":!x", ":(glob)x", ":secret.env", "::x", "sub/:x", "a/:(top)x"]
+
+
+@pytest.mark.parametrize("file", MAGIC)
+def test_pathspec_magic_in_an_env_file_is_refused_with_the_env_file_cause(
+    w: World, file: str
+) -> None:
+    # a .gitignore that would ignore anything: only the refusal of the magic itself can stop it
+    sha = w.commit({".gitignore": "*\n!.gitignore\n", "sub/.gitignore": "*\n"})
+    err = refused(w, sha, [file])
+    assert err.cause == "env_file"
+    assert create_failed(err).fields["details"]["cause"] == "env_file"
+
+
+def test_check_ignore_cannot_take_literal_pathspecs_so_magic_is_refused_up_front(
+    w: World,
+) -> None:
+    """git's check-ignore refuses ``GIT_LITERAL_PATHSPECS`` (and ``--literal-pathspecs``) for
+    every path, so the only defense is refusing a ``:`` component before git sees it."""
+    wt = w.tmp / "lit"
+    wt.mkdir()
+    plain_git(["init", "-q", str(wt)], cwd=w.tmp, home=w.home)
+    git = Git(Gateway(), GIT, str(w.home))
+    cmd = git.build(
+        ["check-ignore", "--no-index", "--stdin"], git_dir=str(wt / ".git"), cwd=str(wt)
+    )
+    literal = plain_git(
+        ["check-ignore", "--no-index", "x"], cwd=wt, home=w.home, env={"GIT_LITERAL_PATHSPECS": "1"}
+    )
+    assert literal.returncode == 128
+    assert "GIT_LITERAL_PATHSPECS" not in cmd.env
+
+
+class _FailingCheckIgnore:
+    """A Git whose ``check-ignore`` exits with a status git uses for a fatal error."""
+
+    def __init__(self, real: Git, returncode: int = 128, timed_out: bool = False) -> None:
+        self.real, self.returncode, self.timed_out = real, returncode, timed_out
+
+    def run(self, args: Any, **kw: Any) -> Any:
+        if args[0] == "check-ignore":
+            from wtctl.gateway import GitResult
+
+            return GitResult(self.returncode, b"", b"fatal", timed_out=self.timed_out)
+        return self.real.run(args, **kw)
+
+
+@pytest.mark.parametrize("timed_out", [False, True])
+def test_a_check_ignore_failure_is_an_env_file_error_not_unreadable(
+    w: World, timed_out: bool
+) -> None:
+    sha = w.commit({".gitignore": ".env.local\n"})
+    tree = CommitTree(_FailingCheckIgnore(w.git, 128, timed_out), str(w.repo / ".git"), sha)  # type: ignore[arg-type]
+    with pytest.raises(SetupError) as exc:
+        check_env_files(tree, [".env.local"])
+    assert exc.value.cause == "env_file"
+
+
 def test_a_missing_commit_is_unreadable_not_a_pass(w: World) -> None:
     w.commit({"a": "x"})
     with pytest.raises(SetupError) as exc:
@@ -388,7 +446,9 @@ def test_pre_create_and_post_remove_scripts_must_be_regular_blobs_of_the_commit(
         "pre-create": "bin/pre.sh",
         "post-remove": "bin/post.sh",
     }
-    assert loaded.script_files["pre-create"].data == b"#!/bin/sh\n"
+    # only the lookup is done here: the blob's id, not its bytes (todo #130)
+    assert loaded.script_files["pre-create"].blob == w.g("rev-parse", f"{ok}:bin/pre.sh")
+    assert not hasattr(loaded.script_files["pre-create"], "data")
     for files in (
         {".worktree": d, "bin/post.sh": "x"},  # pre-create missing
         {".worktree": d, "bin/pre.sh": ("link", "post.sh"), "bin/post.sh": "x"},  # symlink

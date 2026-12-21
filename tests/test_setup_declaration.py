@@ -194,7 +194,9 @@ def test_error_messages_never_quote_values() -> None:
 def test_invalid_shapes_are_refused(text: str) -> None:
     rejected(text)
     # the schema agrees on everything but the rules it states only in prose
-    assert not _schema_valid(json.loads(text)) or json.loads(text) in PROSE_ONLY
+    document = json.loads(text)
+    known = {_key(d) for d, _ in PROSE_ONLY + STRICTER_THAN_SCHEMA}
+    assert not _schema_valid(document) or _key(document) in known
 
 
 def _schema_valid(instance: Any) -> bool:
@@ -203,30 +205,93 @@ def _schema_valid(instance: Any) -> bool:
     return Draft202012Validator(schema, registry=registry).is_valid(instance)
 
 
-# documents the JSON schema accepts but the prose rules refuse (the schema's own description)
-PROSE_ONLY: list[Any] = [
+def _file_doc(file: str) -> Any:
+    return json.loads(doc(variables=[{"name": "A", "file": file, "identifier": {}}]))
+
+
+def _run_doc(run0: str) -> Any:
+    return json.loads(doc(scripts={"post-create": {"run": [run0]}}))
+
+
+def _key(document: Any) -> str:
+    """Compare by serialization: ``True == 1`` and ``1.0 == 1`` must not make entries equal."""
+    return json.dumps(document, sort_keys=True)
+
+
+# documents the JSON schema accepts but the prose rules of the interface refuse
+PROSE_ONLY: list[tuple[Any, str]] = [
     # JSON Schema reads 1.0 as the integer 1; a YAML 1.0 is a float and refused here
-    json.loads(doc(version=1.0)),
-    json.loads(doc(variables=[{"name": "A", "file": ".env", "integer": {"min": 1.0, "max": 2}}])),
-    json.loads(doc(variables=[{"name": "A", "file": ".env", "integer": {"min": 5, "max": 4}}])),
-    json.loads(
-        doc(
-            variables=[
-                {"name": "A", "file": ".env", "identifier": {"min_length": 20, "max_length": 10}}
-            ]
-        )
+    (json.loads(doc(version=1.0)), "float version"),
+    (
+        json.loads(
+            doc(variables=[{"name": "A", "file": ".env", "integer": {"min": 1.0, "max": 2}}])
+        ),
+        "float min",
     ),
-    json.loads(doc(variables=[{"name": "A", "file": ".env", "identifier": {"max_length": 10}}])),
-    json.loads(
-        doc(
-            variables=[
-                {"name": "A", "file": ".env", "identifier": {}},
-                {"name": "A", "file": ".env2", "identifier": {}},
-            ]
-        )
+    (
+        json.loads(doc(variables=[{"name": "A", "file": ".env", "integer": {"min": 5, "max": 4}}])),
+        "min > max",
     ),
-    json.loads(doc(scripts={"post-create": {"run": [""]}})),
+    (
+        json.loads(
+            doc(
+                variables=[
+                    {
+                        "name": "A",
+                        "file": ".env",
+                        "identifier": {"min_length": 20, "max_length": 10},
+                    }
+                ]
+            )
+        ),
+        "min_length > max_length",
+    ),
+    (
+        json.loads(
+            doc(variables=[{"name": "A", "file": ".env", "identifier": {"max_length": 10}}])
+        ),
+        "max_length < the default min_length",
+    ),
+    (
+        json.loads(
+            doc(
+                variables=[
+                    {"name": "A", "file": ".env", "identifier": {}},
+                    {"name": "A", "file": ".env2", "identifier": {}},
+                ]
+            )
+        ),
+        "duplicate name",
+    ),
 ]
+
+# documents the schema accepts but the code refuses on purpose: rules stricter than the schema,
+# documented in the interface (Worktree setup) as clarifications of its prose
+STRICTER_THAN_SCHEMA: list[tuple[Any, str]] = [
+    (json.loads(doc(scripts={"post-create": {"run": ["x"], "timeout": 1.0}})), "float timeout"),
+    (_run_doc("a//x"), "run[0] empty component"),
+    (_run_doc("./"), "run[0] only dots"),
+    (_run_doc("x/"), "run[0] trailing slash"),
+    (_file_doc("..."), "only dots"),
+    (_file_doc(". ."), "only dots and blanks"),
+    (_file_doc("a\x7fb"), "control character"),
+    (_file_doc(".git."), "trailing dot folds to .git"),
+    (_file_doc(".git "), "trailing blank folds to .git"),
+    (_file_doc(".g\u200bit/x"), "invisible character folds to .git"),
+    (_file_doc(".\u202egit/x"), "bidi override folds to .git"),
+    (_file_doc("a\u2028b"), "line separator"),
+    (_file_doc("\ud800x"), "surrogate"),
+    (_file_doc("a\ue000b"), "private use"),
+]
+
+
+def test_the_prose_tables_are_what_they_say() -> None:
+    """Every entry is accepted by the schema and refused by the code; none stands for another."""
+    keys = [_key(d) for d, _ in PROSE_ONLY + STRICTER_THAN_SCHEMA]
+    assert len(keys) == len(set(keys))
+    for document, reason in PROSE_ONLY + STRICTER_THAN_SCHEMA:
+        assert _schema_valid(document), reason
+        rejected(json.dumps(document, ensure_ascii=True))
 
 
 @pytest.mark.parametrize(
@@ -266,6 +331,17 @@ def test_ordinary_variable_names_are_accepted(name: str) -> None:
         "tab\tx",
         "nul\x00x",
         "x" * 1025,
+        ":(top)x",  # git pathspec magic
+        ":/x",
+        ":!x",
+        ":(glob)x",
+        ":secret.env",
+        "::x",
+        "a/:x",
+        "...",
+        ". .",
+        "a\x7fb",
+        "a\ue000b",
         ".git.",  # a trailing dot is the same name on some file systems
         ".git ",
         ".g\u200bit/x",  # a zero-width character inside
@@ -283,7 +359,19 @@ def test_env_file_paths_that_escape_or_alias_are_refused(file: str) -> None:
 
 @pytest.mark.parametrize(
     "file",
-    [".env", "a/b/.env.local", "config/.env", "é/ünïcode.env", ".gitignore2", ".claudex", "a.git"],
+    [
+        ".env",
+        "a/b/.env.local",
+        "config/.env",
+        "é/ünïcode.env",
+        ".gitignore2",
+        ".claudex",
+        "a.git",
+        "a:b",  # a colon is only magic as the first character of a component
+        "a\u00adb",  # an invisible character is fine unless the folded name is a protected one
+        "a\u200db",
+        "a\u0378b",  # unassigned
+    ],
 )
 def test_ordinary_env_file_paths_are_accepted(file: str) -> None:
     parse(json.dumps({"version": 1, "variables": [{"name": "A", "file": file, "identifier": {}}]}))
@@ -452,3 +540,42 @@ def test_a_user_declaration_fails_config_load_for_every_command(
     r = run_cli(capsys, "--json", "--config", cfg, "validate")
     assert r.code == 2
     assert "config_invalid" in r.out + r.err
+
+
+# -- two env files that a file system would treat as one ----------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("first", "second"),
+    [
+        (".env", ".ENV"),
+        ("sub/.env", "SUB/.Env"),
+        ("\u00e9.env", "e\u0301.env"),  # NFC and NFD
+        (".env", ".e\u200bnv"),  # an invisible character
+        (".env", ".env."),  # a trailing dot
+    ],
+    ids=repr,
+)
+def test_two_env_files_equal_after_folding_are_refused(first: str, second: str) -> None:
+    variables = [
+        {"name": "A", "file": first, "identifier": {}},
+        {"name": "B", "file": second, "identifier": {}},
+    ]
+    rejected(doc(variables=variables))
+
+
+def test_the_same_env_file_twice_is_one_file() -> None:
+    variables = [
+        {"name": "A", "file": "e\u0301.env", "identifier": {}},
+        {"name": "B", "file": "e\u0301.env", "identifier": {}},
+        {"name": "C", "file": "other", "identifier": {}},
+    ]
+    decl = parse(doc(variables=variables))
+    assert decl.env_files() == ["e\u0301.env", "other"]  # type: ignore[attr-defined]
+
+
+@pytest.mark.parametrize(
+    "file", [":(top)x", ":/x", ":!x", ":(glob)x", ":secret.env", "::x", "a/:x"]
+)
+def test_the_schema_refuses_pathspec_magic_too(file: str) -> None:
+    assert not _schema_valid(_file_doc(file))

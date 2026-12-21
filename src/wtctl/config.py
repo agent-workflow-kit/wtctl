@@ -651,6 +651,16 @@ def _describe(exc: ValidationError, source: str) -> WtctlError:
     return _invalid(f"{source}: " + "; ".join(parts))
 
 
+def parse_yaml(label: str, text: str) -> dict[str, Any]:
+    """Public name of the strict loader (a setup declaration is parsed as strictly as config)."""
+    return _parse_yaml(label, text)
+
+
+def describe_validation_error(exc: ValidationError, source: str) -> WtctlError:
+    """Public name of the validation-error summary (key names and messages, never values)."""
+    return _describe(exc, source)
+
+
 def _validate(raw: dict[str, Any], source: str) -> Config:
     try:
         return Config.model_validate(raw)

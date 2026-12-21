@@ -4,9 +4,15 @@
 here are strict (unknown keys, wrong types, booleans for integers and floats for integers are all
 refused) and carry the rules the schema cannot: variable names unique and not a token variable,
 ``min <= max``, a relative script path without ``..``. A few rules are deliberately stricter than
-the schema (control and format characters in an env file path, a component that only differs from
-``.git`` or ``.claude`` by trailing dots or blanks or by invisible characters): refusing more is
-the conservative reading of a path that a script, an env writer and a removal check all trust.
+the schema, each documented in docs/interface.md (Worktree setup) as a clarification of the
+rules in prose: in an env file path, control, line and paragraph separator, private-use and
+surrogate characters; a component starting with ``:`` (git pathspec magic); a component that is
+only dots and blanks; a component that folds to ``.git``, ``.claude`` (or, as the last one,
+``.mcp.json``) once invisible (format) characters, combining marks, trailing dots and blanks are
+dropped and case and compatibility forms are folded; two env files equal after that folding. In
+``run[0]``: an empty component or a trailing ``/``. A float is never a version or a timeout.
+Refusing more is the conservative reading of a path that a script, an env writer and a removal
+check all trust.
 
 This module imports nothing from ``config`` (``config`` imports it for ``repos.<id>.setup``).
 """
@@ -40,7 +46,7 @@ _RESERVED_NAME = re.compile(r"(PATH|HOME)\Z|(WTCTL_|GIT_|LD_)")
 # The env file path of schemas/setup.json, in Python syntax (``$`` is ``\Z``: a trailing newline
 # is excluded by the character class anyway).
 _FILE_PATH = re.compile(
-    r"(?!/)"
+    r"(?!/)(?!(.*/)?:)"
     r"(?!(.*/)?(\.|\.\.|\.[Gg][Ii][Tt]|\.[Cc][Ll][Aa][Uu][Dd][Ee])(/|\Z))"
     r"(?!(.*/)?\.[Mm][Cc][Pp]\.[Jj][Ss][Oo][Nn]\Z)"
     r"(?!.*//)(?!.*/\Z)[^\\\x00-\x1f]+\Z"
@@ -71,12 +77,27 @@ def _skeleton(component: str) -> str:
     return unicodedata.normalize("NFKC", kept).casefold().rstrip(" .")
 
 
+def fold_name_nfc(name: str) -> str:
+    return unicodedata.normalize("NFC", name)
+
+
+def fold_name(name: str) -> str:
+    """Names a case-insensitive or normalizing file system could treat as one."""
+    return unicodedata.normalize("NFC", name).casefold()
+
+
+def file_key(path: str) -> str:
+    """The env file path as a file system that folds names would see it (two files with the
+    same key are one file there)."""
+    return "/".join(fold_name(_skeleton(fold_name_nfc(part))) for part in path.split("/"))
+
+
 def _file_ok(value: str) -> str:
     if len(value) > 1024 or not _FILE_PATH.fullmatch(value):
         raise ValueError("is not a relative env file path (see Worktree setup, Env files)")
     for ch in value:
-        if unicodedata.category(ch) in ("Cc", "Cf", "Zl", "Zp", "Cs", "Co", "Cn"):
-            raise ValueError("contains a control, format or unassigned character")
+        if unicodedata.category(ch) in ("Cc", "Zl", "Zp", "Cs", "Co"):
+            raise ValueError("contains a control, separator, surrogate or private-use character")
     parts = value.split("/")
     for part in parts:
         if part.casefold() in _FORBIDDEN_COMPONENTS or _skeleton(part) in _FORBIDDEN_COMPONENTS:
@@ -195,15 +216,18 @@ class SetupDeclaration(_Model):
             if var.name in seen:
                 raise ValueError(f"variable {var.name!r} is declared twice")
             seen.add(var.name)
+        files: dict[str, str] = {}
+        for var in self.variables or []:
+            if files.setdefault(file_key(var.file), var.file) != var.file:
+                raise ValueError("two env files differ only in case or normalization")
         return self
 
     def env_files(self) -> list[str]:
         """The distinct env file paths, in declaration order."""
-        out: list[str] = []
+        out: dict[str, str] = {}
         for var in self.variables or []:
-            if var.file not in out:
-                out.append(var.file)
-        return out
+            out.setdefault(file_key(var.file), var.file)
+        return list(out.values())
 
     def scripts_by_event(self) -> dict[str, Script]:
         return {} if self.scripts is None else self.scripts.by_event()
