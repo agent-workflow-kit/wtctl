@@ -38,6 +38,9 @@
         "warnings": {
           "$ref": "../defs.json#/$defs/warnings",
           "description": "Human-readable warnings, e.g. claude-class baseline changes, excluded ancestors whose cwd is inside, a forced fetch failure, a throwaway directory that had already vanished."
+        },
+        "ignored_deletions": {
+          "$ref": "../defs.json#/$defs/ignored_deletions"
         }
       },
       "additionalProperties": false,
@@ -139,6 +142,9 @@
         "dry_run": {
           "const": true,
           "description": "remove --dry-run: the status object for the same arguments; nothing was changed except the mirror refresh and no hooks ran."
+        },
+        "ignored_deletions": {
+          "$ref": "../defs.json#/$defs/ignored_deletions"
         }
       },
       "additionalProperties": false,

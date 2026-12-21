@@ -130,7 +130,8 @@ repos: {}
 #     github.com/example/app:
 #       clone: ~/dev/app
 #       clone_url: null          # overrides the host's template
-#       remote: origin
+#       remote: origin           # null: no remote (needs local_mode, clone, base and a local/<name> id)
+#       local_mode: false        # true: removable only when merged into the local base (1.x, not yet implemented)
 #       worktree_root: null
 #       auto_clone: null         # null: inherit
 #       base: null               # null: the remote's default branch

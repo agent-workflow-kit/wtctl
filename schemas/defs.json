@@ -939,7 +939,7 @@
               }
             }
           ],
-          "description": "The refresh of the clone's mirror (interface: Mirror), whose refs/heads are the tips for reachability. fail without --force exits 12 (fetch_failed or auth_required); with a human --force it is a warning and nothing counts as pushed. status reports it and skips the unpushed checks; status reports it skipped (with a warning) when the per-clone lease stayed held for 5 seconds."
+          "description": "The refresh of the clone's mirror (interface: Mirror), whose refs/heads are the tips for reachability. fail without --force exits 12 (fetch_failed or auth_required); with a human --force it is a warning and nothing counts as pushed. status reports it and skips the unpushed checks; status reports it skipped (with a warning) when the per-clone lease stayed held for 5 seconds. In local mode (interface: Local mode) nothing is refreshed and it is skipped by design."
         },
         "tracked": {
           "type": "object",
@@ -1143,7 +1143,7 @@
               }
             }
           ],
-          "description": "Ignored paths neither bootstrap-created nor disposable (dirty)."
+          "description": "Ignored paths neither bootstrap-created nor disposable (dirty). In local mode it always passes: ignored entries are deleted and listed in ignored_deletions."
         },
         "nested_repos": {
           "type": "object",
@@ -1241,7 +1241,7 @@
               }
             }
           ],
-          "description": "Nested .git files or directories anywhere below the worktree root (dirty)."
+          "description": "Nested .git files or directories anywhere below the worktree root (dirty). In local mode, a repo with no remote also fails on any initialized submodule or modules git dir."
         },
         "stash": {
           "type": "object",
@@ -1308,7 +1308,7 @@
               }
             }
           ],
-          "description": "Stash entries made in this worktree (dirty)."
+          "description": "Stash entries made in this worktree (dirty). In local mode an entry counts unless its parent is contained in the local base."
         },
         "unpushed_head": {
           "type": "object",
@@ -1333,21 +1333,55 @@
                       "not_reachable",
                       "ancestry_unverified",
                       "head_moved",
-                      "submodule_unpushed"
+                      "submodule_unpushed",
+                      "base_unavailable"
                     ],
-                    "description": "not_reachable: the commit is missing from the mirror or is not an ancestor of any mirror refs/heads tip; ancestry_unverified: the content-verified ancestry check failed (interface: Reachability); head_moved: HEAD changed after the confirmation (remove step 9; sha is the new HEAD). submodule_unpushed: a submodule's HEAD, a local branch tip, a commit only the reflog of HEAD or of a local branch reaches, or a commit reachable from a tag differs from the commit the superproject's HEAD records, or is not reachable from a remote-tracking ref of the submodule (sha is that commit; submodule names it)."
+                    "description": "not_reachable: the commit is missing from the mirror or is not an ancestor of any mirror refs/heads tip; ancestry_unverified: the content-verified ancestry check failed (interface: Reachability); head_moved: HEAD changed after the confirmation (remove step 9; sha is the new HEAD). submodule_unpushed: a submodule's HEAD, a local branch tip, a commit only the reflog of HEAD or of a local branch reaches, or a commit reachable from a tag differs from the commit the superproject's HEAD records, or is not reachable from a remote-tracking ref of the submodule (sha is that commit; submodule names it). In local mode (interface: Local mode) not_reachable means not contained in the local base, and base_unavailable means no base can be used (sha is HEAD)."
                   },
                   "submodule": {
                     "type": "string",
                     "minLength": 1,
                     "x-untrusted": true,
                     "description": "Untrusted: with detail submodule_unpushed, the submodule's path relative to the worktree root."
+                  },
+                  "base": {
+                    "type": [
+                      "string",
+                      "null"
+                    ],
+                    "x-untrusted": true,
+                    "description": "With base_unavailable: the full ref name tried; null when unset."
+                  },
+                  "base_problem": {
+                    "enum": [
+                      "unset",
+                      "missing",
+                      "symbolic",
+                      "same_branch"
+                    ]
                   }
                 },
                 "additionalProperties": false,
                 "required": [
                   "sha",
                   "detail"
+                ],
+                "allOf": [
+                  {
+                    "if": {
+                      "properties": {
+                        "detail": {
+                          "const": "base_unavailable"
+                        }
+                      }
+                    },
+                    "then": {
+                      "required": [
+                        "base",
+                        "base_problem"
+                      ]
+                    }
+                  }
                 ]
               },
               "description": "What failed; empty unless status is fail."
@@ -1386,7 +1420,7 @@
               }
             }
           ],
-          "description": "HEAD not pushed (interface: Reachability) and not --merged-head (unpushed)."
+          "description": "HEAD not pushed (interface: Reachability) and not --merged-head (unpushed). In local mode: HEAD not contained in the local base, or no usable base; --merged-head is refused."
         },
         "unpushed_branches": {
           "type": "object",
@@ -1476,7 +1510,7 @@
               }
             }
           ],
-          "description": "Side branches committed in this worktree and not pushed (unpushed)."
+          "description": "Side branches committed in this worktree and not pushed (unpushed). In local mode: side branches not contained in the local base, and commits that removal would leave without a reference."
         }
       },
       "additionalProperties": false,
@@ -1620,7 +1654,7 @@
             "string",
             "null"
           ],
-          "description": "The resolved base ref the new branch was created from: refs/heads/<b>, the remote's branch (read from the mirror) when the remote has it, else the clone's local branch; null if none was used."
+          "description": "The resolved base ref the new branch was created from: refs/heads/<b>, the remote's branch (read from the mirror) when the remote has it, else the clone's local branch; null if none was used. In local mode it is always the clone's local branch."
         },
         "base_sha": {
           "oneOf": [
@@ -1677,7 +1711,7 @@
             "string",
             "null"
           ],
-          "description": "Worktree: the clone fetch URL recorded at create or adopt (interface: Clone resolution), in fetch form (no https userinfo and no password; a plain ssh user is kept). Throwaway: the URL fetched from, or the clone's path for a local source; null while creating, until the source is chosen."
+          "description": "Worktree: the clone fetch URL recorded at create or adopt (interface: Clone resolution), in fetch form (no https userinfo and no password; a plain ssh user is kept). Throwaway: the URL fetched from, or the clone's path for a local source; null while creating, until the source is chosen. Null for a repo with no remote."
         },
         "remote": {
           "type": [
@@ -1685,7 +1719,7 @@
             "null"
           ],
           "minLength": 1,
-          "description": "The clone's remote whose URL was recorded. Throwaway: null."
+          "description": "The clone's remote whose URL was recorded. Throwaway, or a repo with no remote: null."
         },
         "labels": {
           "$ref": "#/$defs/labels"
@@ -1920,10 +1954,16 @@
                 "type": "boolean"
               },
               "fetch_url": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "remote": {
-                "type": "string"
+                "type": [
+                  "string",
+                  "null"
+                ]
               },
               "bootstrap": {
                 "$ref": "#/$defs/bootstrap"
@@ -2139,6 +2179,41 @@
             "properties": {
               "base_dir": {
                 "$ref": "#/$defs/abs_path"
+              }
+            }
+          }
+        },
+        {
+          "if": {
+            "properties": {
+              "object_type": {
+                "const": "worktree"
+              }
+            }
+          },
+          "then": {
+            "if": {
+              "properties": {
+                "remote": {
+                  "type": "null"
+                }
+              }
+            },
+            "then": {
+              "properties": {
+                "fetch_url": {
+                  "type": "null"
+                },
+                "repo": {
+                  "pattern": "^local/"
+                }
+              }
+            },
+            "else": {
+              "properties": {
+                "fetch_url": {
+                  "type": "string"
+                }
               }
             }
           }
@@ -2655,9 +2730,18 @@
           "description": "Overrides the host's template; may be a file:// URL or a path."
         },
         "remote": {
-          "type": "string",
+          "type": [
+            "string",
+            "null"
+          ],
           "pattern": "^[A-Za-z0-9._-]+$",
-          "default": "origin"
+          "default": "origin",
+          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id (interface: Local mode, No remote)."
+        },
+        "local_mode": {
+          "type": "boolean",
+          "default": false,
+          "description": "Worktrees are removable only when contained in the local base branch (interface: Local mode)."
         },
         "worktree_root": {
           "oneOf": [
@@ -2785,7 +2869,47 @@
         }
       },
       "additionalProperties": false,
-      "required": []
+      "required": [],
+      "allOf": [
+        {
+          "if": {
+            "properties": {
+              "remote": {
+                "type": "null"
+              }
+            },
+            "required": [
+              "remote"
+            ]
+          },
+          "then": {
+            "required": [
+              "local_mode",
+              "clone",
+              "base"
+            ],
+            "properties": {
+              "local_mode": {
+                "const": true
+              },
+              "clone": {
+                "type": "string"
+              },
+              "base": {
+                "type": "string"
+              },
+              "clone_url": {
+                "type": "null"
+              },
+              "auto_clone": {
+                "not": {
+                  "const": true
+                }
+              }
+            }
+          }
+        }
+      ]
     },
     "host_config": {
       "type": "object",
@@ -2833,6 +2957,31 @@
       },
       "additionalProperties": false,
       "required": []
+    },
+    "ignored_deletions": {
+      "type": "object",
+      "description": "Local mode only: the ignored entries removal deletes (or deleted), leaving out bootstrap-created and remove.disposable ones (interface: Local mode).",
+      "properties": {
+        "count": {
+          "type": "integer",
+          "minimum": 0
+        },
+        "paths": {
+          "type": "array",
+          "maxItems": 100,
+          "items": {
+            "type": "string",
+            "minLength": 1
+          },
+          "x-untrusted": true,
+          "description": "The first 100 entries in sorted order, relative to the worktree root; a directory ends in /."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "count",
+        "paths"
+      ]
     }
   }
 }

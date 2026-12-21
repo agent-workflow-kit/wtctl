@@ -128,6 +128,29 @@
                 },
                 "uniqueItems": true,
                 "description": "The checks a human --force overrode; empty when nothing was forced."
+              },
+              "base": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Local mode only: the base ref containment was checked against."
+              },
+              "base_sha": {
+                "oneOf": [
+                  {
+                    "$ref": "defs.json#/$defs/sha"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Local mode only: that base's tip at the last check."
+              },
+              "ignored_deleted": {
+                "type": "integer",
+                "minimum": 0,
+                "description": "Local mode only: the count of ignored_deletions."
               }
             },
             "additionalProperties": false,
@@ -159,6 +182,24 @@
               },
               "sha": {
                 "$ref": "defs.json#/$defs/sha"
+              },
+              "base": {
+                "type": [
+                  "string",
+                  "null"
+                ],
+                "description": "Local mode only: the base ref containment was checked against."
+              },
+              "base_sha": {
+                "oneOf": [
+                  {
+                    "$ref": "defs.json#/$defs/sha"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "Local mode only: that base's tip at the last check."
               }
             },
             "additionalProperties": false,
