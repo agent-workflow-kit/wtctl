@@ -84,9 +84,11 @@ def test_local_mode_alone_changes_no_command(capsys: pytest.CaptureFixture[str],
     world.repo_cfg["local_mode"] = True
     made = world.create(capsys, "--name", "n")
     assert made.code == 0, made.err
-    listed = world.cli(capsys, "status", made.json()["record"]["id"])
-    assert listed.code == 0, listed.err
-    assert "ignored_deletions" not in listed.out
+    tree = Path(made.json()["record"]["path"])
+    pushed = world.commit("work", tree)
+    world.g(["push", "-q", "origin", "HEAD"], tree)
+    assert world.g(["rev-list", "--count", f"main..{pushed}"]) != "0"  # not in the local base
+    # pushed but unmerged is still removable today; #120 flips this to a refusal
     removed = world.cli(capsys, "remove", made.json()["record"]["id"], "--yes")
     assert removed.code == 0, (removed.out, removed.err)
 
@@ -118,6 +120,8 @@ def test_validate_warns_for_local_mode_without_a_base(
         ("local_mode_no_base", "repos.h.example/o/b.base"),
     ]
     assert "warning: repos.h.example/o/a.base: " in r.err
+    for warning in r.json()["warnings"]:  # #120 restores the unqualified wording
+        assert "does not apply local mode yet" in warning["message"]
 
 
 def test_validate_probe_of_a_repo_without_a_remote(

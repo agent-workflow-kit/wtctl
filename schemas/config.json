@@ -638,7 +638,7 @@
         "local_mode": {
           "type": "boolean",
           "default": false,
-          "description": "Worktrees are removable only when contained in the local base branch (interface: Local mode)."
+          "description": "Worktrees are removable only when contained in the local base branch (not applied yet) (interface: Local mode)."
         },
         "worktree_root": {
           "oneOf": [
