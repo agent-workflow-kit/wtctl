@@ -138,6 +138,9 @@ repos: {}
 #       auto_clone: null         # null: inherit
 #       base: null               # null: the remote's default branch
 #       branch_template: null
+#       setup:                   # worktree setup (1.x, not yet implemented)
+#         enabled: false         # true: use the committed .worktree and run its scripts
+#         declaration: null      # your own declaration, used instead of the file (schemas/setup.json)
 #       copy_env: [.env.local]
 #       bootstrap:
 #         auto: true

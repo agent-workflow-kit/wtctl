@@ -99,7 +99,9 @@
               "probe_remote_failed",
               "probe_truncated",
               "probe_deadline",
-              "probe_unavailable"
+              "probe_unavailable",
+              "setup_not_checked",
+              "setup_value_embedded"
             ],
             "description": "The probe_* codes only appear with --probe."
           },

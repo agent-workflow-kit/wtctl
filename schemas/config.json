@@ -763,6 +763,31 @@
           },
           "additionalProperties": false,
           "required": []
+        },
+        "setup": {
+          "type": "object",
+          "description": "Worktree setup (interface: Worktree setup). Designed for a later 1.x release.",
+          "properties": {
+            "enabled": {
+              "type": "boolean",
+              "default": false,
+              "description": "Use the committed .worktree file."
+            },
+            "declaration": {
+              "oneOf": [
+                {
+                  "$ref": "setup.json"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "default": null,
+              "description": "Used instead of the file; needs no enable."
+            }
+          },
+          "additionalProperties": false,
+          "required": []
         }
       },
       "additionalProperties": false,
