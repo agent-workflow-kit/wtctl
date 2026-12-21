@@ -1,7 +1,8 @@
 """Local mode and ``remote: null`` in the commands, before they can honor them (issue #117).
 
 ``validate`` checks the config; a command that needs a remote refuses a repo without one and
-changes nothing; ``local_mode`` alone changes no command yet.
+changes nothing; ``local_mode`` alone changes no removal yet (create in local mode:
+``test_local_create``).
 """
 
 from __future__ import annotations
@@ -80,7 +81,7 @@ def test_adopt_refuses_a_repo_without_a_remote(
     assert_refused(world, world.cli(capsys, "adopt", str(tree), "--repo", LOCAL, human=True))
 
 
-def test_local_mode_alone_changes_no_command(capsys: pytest.CaptureFixture[str], world: CW) -> None:
+def test_local_mode_alone_changes_no_removal(capsys: pytest.CaptureFixture[str], world: CW) -> None:
     world.repo_cfg["local_mode"] = True
     made = world.create(capsys, "--name", "n")
     assert made.code == 0, made.err
