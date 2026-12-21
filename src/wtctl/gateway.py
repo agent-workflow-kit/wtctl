@@ -676,6 +676,7 @@ class Gateway:
     clock: Clock = field(default_factory=SystemClock)
     procs: ProcessIdentity = field(default_factory=system_process_identity)
     scanner: ProcessScanner = field(default_factory=_default_scanner)
+    sleep: Callable[[float], None] = time.sleep
     runner: Callable[..., subprocess.CompletedProcess[str]] = run
     git_runner: Callable[..., GitResult] = run_git
     token_runner: Callable[..., TokenCommandResult] = run_token_command

@@ -21,6 +21,8 @@ from wtctl.gateway import Gateway
 class RR(RW):
     """``RW`` with a ``remove`` runner (a human or an automation actor, a TTY or none)."""
 
+    gateway_extra: dict[str, Any] | None = None  # more ``Gateway`` fields (a fake clock)
+
     def build(self) -> RR:
         """The world, with ``node_modules/`` ignored (so it is disposable) in every worktree."""
         super().build()
@@ -41,7 +43,9 @@ class RR(RW):
         mp: pytest.MonkeyPatch | None = None,
     ) -> Run:
         actor = ["--actor", "human:tester" if human else "auto:tester"]
-        extra: dict[str, Any] = {} if self.git_runner is None else {"git_runner": self.git_runner}
+        extra: dict[str, Any] = dict(self.gateway_extra or {})
+        if self.git_runner is not None:
+            extra["git_runner"] = self.git_runner
         rt = Runtime(
             stdin_isatty=tty,
             me_name="alice",

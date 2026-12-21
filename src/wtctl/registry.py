@@ -109,6 +109,11 @@ def _remove(p: argparse.ArgumentParser) -> None:
     _status(p)
     p.add_argument("--keep-branch", action="store_true")
     p.add_argument("--force", action="store_true", help="override some refusals (human only)")
+    p.add_argument(
+        "--wait-idle",
+        metavar="DURATION",
+        help="first wait, at most 10m, for processes to leave the directory",
+    )
     _hook(p)
     _override_escalation(p)
 
