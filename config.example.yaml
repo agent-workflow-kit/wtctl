@@ -131,11 +131,10 @@ repos: {}
 #       clone: ~/dev/app
 #       clone_url: null          # overrides the host's template
 #       remote: origin           # null: no remote (needs local_mode, clone, base and a local/<name> id)
-#                                # (locate, clone, create, throwaways, adopt and validate work with
-#                                # it; remove and status refuse its worktrees until local-base
-#                                # containment is implemented)
+#                                # (locate, clone, create, throwaways, adopt, validate, status and
+#                                # remove work with it; removal needs the work merged in the base)
 #       local_mode: false        # true: create starts from the local base branch; removable only
-#                                # when merged into it (remove and status do not apply that yet)
+#                                # when merged into it
 #       worktree_root: null
 #       auto_clone: null         # null: inherit
 #       base: null               # null: the remote's default branch

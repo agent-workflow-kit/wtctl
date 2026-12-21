@@ -633,12 +633,12 @@
           ],
           "pattern": "^[A-Za-z0-9._-]+$",
           "default": "origin",
-          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id; the clone is the configured path only, with no mirror and no network git. Status and removal of its worktrees are refused until local-base containment is implemented (interface: Local mode, No remote)."
+          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id; the clone is the configured path only, with no mirror and no network git. Its worktrees are removed by containment in the local base (interface: Local mode, No remote)."
         },
         "local_mode": {
           "type": "boolean",
           "default": false,
-          "description": "create starts from and records the local base branch; removal only when contained in it is not applied yet (interface: Local mode)."
+          "description": "create starts from and records the local base branch; removal only when the work is contained in it (interface: Local mode)."
         },
         "worktree_root": {
           "oneOf": [

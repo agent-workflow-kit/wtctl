@@ -22,7 +22,7 @@ import re
 from collections.abc import Iterator, Sequence
 from typing import Any
 
-from . import bootstrapper, fsafe, removalfs, sparse, worktrees
+from . import bootstrapper, fsafe, localbase, removalfs, sparse, worktrees
 from .errors import WtctlError
 from .fsafe import escape_for_details
 from .gitsetup import private_dir
@@ -92,6 +92,10 @@ class Inputs:
     _pushed: dict[str, Pushed] = dataclasses.field(default_factory=dict)
     # a submodule's checkout is never sparse by wtctl; it must not inherit its parent's cone
     submodule: bool = False
+    # local mode: containment in the local base replaces the pushed test (and the mirror)
+    local: localbase.Containment | None = None
+    # local mode without a remote: no submodule can be vouched for, so any one refuses
+    no_remote: bool = False
 
     def cone(self) -> sparse.Cone | None:
         """The cone of a sparse worktree, from wtctl's own record (never from the admin area,
@@ -117,6 +121,8 @@ class Inputs:
         return r.stdout
 
     def pushed(self, sha: str) -> Pushed:
+        if self.local is not None:  # "pushed" reads "contained in the local base"
+            return self.local.contains(sha)
         if self.mirror is None or self.tips is None:
             return Pushed(False, "no_tips")
         got = self._pushed.get(sha)
@@ -450,7 +456,9 @@ def nested_repos(inp: Inputs) -> dict[str, Any]:
     gits = [g for g in gits if "/".join(g["path"]) not in created.nested]
     from . import removal_submodules
 
-    sub = removal_submodules.check(inp, gits)
+    # without a remote nothing vouches for a submodule's commits: none is checked, and every
+    # initialized one (and every git directory below modules/) is reported below
+    sub = removal_submodules.Outcome() if inp.no_remote else removal_submodules.check(inp, gits)
     inp.sub_unpushed = sub.unpushed
     details += sub.dirty
     subs: set[str] | None = None
@@ -589,6 +597,12 @@ def _pushed_detail(p: Pushed) -> str:
     return "ancestry_unverified" if p.detail == "ancestry_unverified" else "not_reachable"
 
 
+def _has_tips(inp: Inputs) -> bool:
+    """Whether the pushed test can answer: tips from a refresh, or a local base (which always
+    answers, an unavailable base included: nothing is contained)."""
+    return inp.local is not None or inp.tips is not None
+
+
 def stash(inp: Inputs, head: str) -> dict[str, Any]:
     common = inp.record["common_dir"]
     has = inp.git.run(
@@ -623,7 +637,7 @@ def stash(inp: Inputs, head: str) -> dict[str, Any]:
         if not first:
             details.append({"ref": f"stash@{{{n}}}", "sha": sha})
             continue
-        if inp.tips is None:
+        if not _has_tips(inp):
             return skipped()
         if not inp.pushed(first).pushed:
             details.append({"ref": f"stash@{{{n}}}", "sha": sha})
@@ -643,6 +657,13 @@ def merged_head_ok(inp: Inputs, head: str) -> bool:
 
 def unpushed_head(inp: Inputs, head: str) -> dict[str, Any]:
     extra = [dict(d) for d in inp.sub_unpushed]
+    if inp.local is not None:
+        if not inp.local.available:
+            return check("fail", [inp.local.base.detail(head), *extra])
+        p = inp.local.contains(head)
+        if p.pushed:
+            return check("fail", extra) if extra else check("pass")
+        return check("fail", [{"sha": head, "detail": _pushed_detail(p)}, *extra])
     if inp.tips is None:
         return check("fail", extra) if extra else skipped()
     p = inp.pushed(head)
@@ -750,7 +771,7 @@ def unpushed_branches(inp: Inputs, head: str) -> dict[str, Any]:
     candidates = sorted(
         (ref, sha) for ref, sha in heads.items() if sha in tips_seen and sha != head
     )
-    if candidates and inp.tips is None:
+    if candidates and not _has_tips(inp):
         return skipped()
     details: list[dict[str, Any]] = []
     for ref, sha in candidates:
@@ -760,7 +781,28 @@ def unpushed_branches(inp: Inputs, head: str) -> dict[str, Any]:
             details.append(
                 {"branch": escape_for_details(name), "sha": sha, "detail": _pushed_detail(p)}
             )
+    if inp.local is not None:
+        details += _abandoned(inp, head, tips_seen)
     return check("fail" if details else "pass", details)
+
+
+def _abandoned(inp: Inputs, head: str, tips_seen: set[str]) -> list[dict[str, Any]]:
+    """Local mode: the commits that removal would leave unreferenced (Local mode, Abandoned
+    commits). The base being unavailable contains nothing, so every one that no branch, tag or
+    reflog keeps is reported."""
+    local = inp.local
+    assert local is not None
+    found = localbase.abandoned_commits(
+        inp.git,
+        inp.record["common_dir"],
+        inp.gitdir,
+        tips_seen,
+        head=head,
+        contained=lambda sha: local.contains(sha).pushed,
+    )
+    if found is None:
+        return [{"branch": None, "sha": None, "detail": "reflog_unavailable"}]
+    return [{"branch": None, "sha": sha, "detail": "not_reachable"} for sha in found]
 
 
 def not_run() -> dict[str, dict[str, Any]]:

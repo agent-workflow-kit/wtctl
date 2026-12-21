@@ -345,20 +345,22 @@ def test_a_throwaway_of_a_shallow_clone_cannot_copy_full_history(w: NR) -> None:
     w.no_network()
 
 
-# -- status and remove stay safe until containment lands (#120) ---------------------------------
+# -- status and remove of a worktree without a remote (containment: tests/test_local_removal.py) --
 
 
 @pytest.mark.parametrize("argv", [("status",), ("remove", "--dry-run"), ("remove", "--yes")])
-@pytest.mark.parametrize("force", [False, True])
-def test_status_and_remove_refuse_a_worktree_without_a_remote(
-    w: NR, argv: tuple[str, ...], force: bool
+def test_status_and_remove_apply_containment_to_a_worktree_without_a_remote(
+    w: NR, argv: tuple[str, ...]
 ) -> None:
     rec = w.made("--name", "one")
     work = w.commit("w1", Path(rec["path"]))
-    extra = ["--force"] if force and argv[0] == "remove" else []
-    r = w.run(argv[0], rec["id"], *argv[1:], *extra, human=True)
-    err = w.error(r, "usage", 2)
-    assert "no remote" in err["message"] and "not implemented yet" in err["message"]
+    r = w.run(argv[0], rec["id"], *argv[1:], human=True)
+    if argv[0] == "status" or "--dry-run" in argv:
+        assert r.code == 0, (r.out, r.err)
+        assert r.json()["would_remove"] is False and r.json()["reason"] == "unpushed"
+    else:
+        assert r.code == 20, (r.out, r.err)
+        assert r.json()["error"]["reason"] == "unpushed"
     assert Path(rec["path"]).is_dir()
     assert w.g(["rev-parse", rec["branch"]], w.solo) == work
     assert w.rows("SELECT state FROM records WHERE id = ?", rec["id"])[0][0] == "active"
