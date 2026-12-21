@@ -806,7 +806,7 @@ class Creator:
             "base_sha": plan.base_sha,
             "ref": self.o.ref,
             "fetch_url": res.fetch_url,
-            "remote": self.settings.remote,
+            "remote": self.settings.require_remote(),
         }
         return fields
 
@@ -834,7 +834,7 @@ class Creator:
             if plan.action == "track":
                 assert plan.branch is not None
                 worktrees.write_upstream(
-                    self.git, common, plan.branch, self.settings.remote, written
+                    self.git, common, plan.branch, self.settings.require_remote(), written
                 )
             spec = AddSpec(
                 self.path,

@@ -116,6 +116,9 @@ def test_explicit_config_reads_dropins_from_its_directory(home: Path, tmp_path: 
     assert (c.branch_prefix, c.search_depth) == ("a/", 7)
 
 
+NO_REMOTE = {"remote": None, "local_mode": True, "clone": "/c", "base": "main"}
+
+
 # ---------------------------------------------- schema and model agree on values
 
 CASES: list[tuple[str, Any, bool]] = [
@@ -190,6 +193,30 @@ CASES: list[tuple[str, Any, bool]] = [
     ("hosts", {"github.com": {"other": 1}}, False),
     ("repos", {"github.com/o/r": {"remote": "up.stream"}}, True),
     ("repos", {"github.com/o/r": {"remote": "bad remote"}}, False),
+    ("local_mode", True, False),  # per repo only
+    ("repos", {"github.com/o/r": {"local_mode": True}}, True),
+    ("repos", {"github.com/o/r": {"local_mode": False, "base": "main"}}, True),
+    ("repos", {"github.com/o/r": {"local_mode": "true"}}, False),
+    ("repos", {"github.com/o/r": {"local_mode": 1}}, False),
+    ("repos", {"github.com/o/r": {"local_mode": None}}, False),
+    ("repos", {"local/x": {"remote": "origin"}}, True),
+    ("repos", {"local/x": {**NO_REMOTE}}, True),
+    ("repos", {"local/a/b": {**NO_REMOTE, "auto_clone": False, "clone_url": None}}, True),
+    ("repos", {"local/x": {**NO_REMOTE, "auto_clone": None}}, True),
+    ("repos", {"github.com/o/r": {**NO_REMOTE}}, False),
+    ("repos", {"local.example/x": {**NO_REMOTE}}, False),
+    ("repos", {"local:8443/x": {**NO_REMOTE}}, False),
+    ("repos", {"local/x": {"remote": None}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "local_mode": False}}, False),
+    ("repos", {"local/x": {"remote": None, "clone": "/c", "base": "main"}}, False),
+    ("repos", {"local/x": {"remote": None, "local_mode": True, "base": "main"}}, False),
+    ("repos", {"local/x": {"remote": None, "local_mode": True, "clone": "/c"}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "clone": None}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "base": None}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "base": ""}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "clone_url": "/u"}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "auto_clone": True}}, False),
+    ("repos", {"local/x": {**NO_REMOTE, "remote": ""}}, False),
     ("repos", {"github.com/o/../r": {}}, False),
     ("repos", {"github.com": {}}, False),
     ("repos", {"github.com/o/r": {"unknown": 1}}, False),
@@ -976,3 +1003,60 @@ def test_invalid_config_through_the_cli_exits_2(
     assert r.code == 2
     err = r.json()["error"]
     assert err["code"] == "config_invalid" and "bogus" in err["message"]
+
+
+# ---------------------------------------------------------------- local mode and no remote
+
+LOCAL = "repos:\n  local/x: {remote: null, local_mode: true, clone: /c, base: main}\n"
+
+
+def test_local_mode_defaults_off(home: Path) -> None:
+    s = load_config(None).repo("github.com/o/r")
+    assert (s.local_mode, s.remote) == (False, "origin")
+
+
+def test_no_remote_settings(home: Path) -> None:
+    # A global auto_clone never applies to a repo with no remote.
+    s = load_config(cfg_file(home, "auto_clone: true\n" + LOCAL)).repo("local/x")
+    assert (s.local_mode, s.remote, s.auto_clone, s.base) == (True, None, False, "main")
+
+
+def test_no_remote_keys_may_be_split_across_files(home: Path) -> None:
+    path = cfg_file(home, "repos:\n  local/x: {remote: null}\n")
+    write(
+        Path(path).parent / "config.d" / "a.yaml",
+        "repos:\n  local/x: {local_mode: true, clone: /c, base: main}\n",
+    )
+    assert load_config(path).repo("local/x").remote is None
+
+
+def test_no_remote_rule_applies_to_the_merged_config(home: Path) -> None:
+    path = cfg_file(home, LOCAL)
+    dropin = write(
+        Path(path).parent / "config.d" / "a.yaml", "repos:\n  local/x: {local_mode: false}\n"
+    )
+    err = invalid(path)
+    assert "repos.local/x" in err.message and "local_mode: true" in err.message
+    assert str(Path(path)) in err.message  # the file that says remote: null
+    dropin.write_text("repos:\n  local/x: {remote: origin, local_mode: false}\n")
+    assert load_config(path).repo("local/x").remote == "origin"
+
+
+@pytest.mark.parametrize(
+    ("repo_id", "extra", "needle"),
+    [
+        ("local/x", "clone: /c, base: main", "local_mode: true"),
+        ("local/x", "local_mode: true, base: main", "clone"),
+        ("local/x", "local_mode: true, clone: /c", "base"),
+        ("local/x", "local_mode: true, clone: /c, base: m, clone_url: /u", "clone_url"),
+        ("local/x", "local_mode: true, clone: /c, base: m, auto_clone: true", "auto_clone"),
+        ("h.com/o/r", "local_mode: true, clone: /c, base: m", "local/<name>"),
+    ],
+)
+def test_no_remote_errors_name_what_is_wrong(
+    home: Path, repo_id: str, extra: str, needle: str
+) -> None:
+    path = cfg_file(home, f"repos:\n  {repo_id}: {{remote: null, {extra}}}\n")
+    message = invalid(path).message
+    assert f"repos.{repo_id}.remote: null" in message
+    assert needle in message

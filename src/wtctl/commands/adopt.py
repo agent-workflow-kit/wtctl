@@ -388,7 +388,7 @@ class Adopter:
             "created_branch": False,
             "head_at_create": info.head,
             "fetch_url": res.fetch_url,
-            "remote": settings.remote,
+            "remote": settings.require_remote(),
             "reflog_start_ts": state.timestamp(),
             "reflog_start_sha": info.reflog_start_sha,
             "baseline_digest": baseline.digest,

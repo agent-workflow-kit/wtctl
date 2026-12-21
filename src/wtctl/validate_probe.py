@@ -132,6 +132,8 @@ def _check_clone(probe: _Probe, repo_id: str) -> Item:
         return _item(fields, FAILED, "not_a_clone")
     if not stat.S_ISDIR(st.st_mode):
         return _item(fields, FAILED, "not_a_clone")
+    if s.remote is None:
+        return _item(fields, SKIPPED)  # TODO(#119): verify the clone without a remote
     try:
         verify_clone(probe.git, s.clone, repo_id, remote=s.remote, clone_url=s.clone_url)
     except (NotAClone, WtctlError):
@@ -312,7 +314,7 @@ def run_probe(ctx: Context, git_bin: str) -> tuple[dict[str, Any], list[Warning_
     cfg = ctx.config
     warnings: list[Warning_] = []
     clone_ids = sorted(i for i, r in cfg.repos.items() if r.clone is not None)
-    repo_ids = sorted(cfg.repos)
+    repo_ids = sorted(i for i, r in cfg.repos.items() if r.remote is not None)
     hosts = sorted(cfg.hosts)
     stack = ExitStack()
     stack.enter_context(_terminating())
