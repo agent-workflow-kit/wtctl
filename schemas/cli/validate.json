@@ -93,6 +93,7 @@
               "search_root_missing",
               "search_root_unusable",
               "search_roots_truncated",
+              "local_mode_no_base",
               "probe_clone_failed",
               "probe_token_failed",
               "probe_remote_failed",

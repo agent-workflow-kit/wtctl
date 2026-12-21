@@ -939,7 +939,7 @@
               }
             }
           ],
-          "description": "The refresh of the clone's mirror (interface: Mirror), whose refs/heads are the tips for reachability. fail without --force exits 12 (fetch_failed or auth_required); with a human --force it is a warning and nothing counts as pushed. status reports it and skips the unpushed checks; status reports it skipped (with a warning) when the per-clone lease stayed held for 5 seconds."
+          "description": "The refresh of the clone's mirror (interface: Mirror), whose refs/heads are the tips for reachability. fail without --force exits 12 (fetch_failed or auth_required); with a human --force it is a warning and nothing counts as pushed. status reports it and skips the unpushed checks; status reports it skipped (with a warning) when the per-clone lease stayed held for 5 seconds. In local mode (interface: Local mode) nothing is refreshed and it is skipped by design."
         },
         "tracked": {
           "type": "object",
@@ -1143,7 +1143,7 @@
               }
             }
           ],
-          "description": "Ignored paths neither bootstrap-created nor disposable (dirty)."
+          "description": "Ignored paths neither bootstrap-created nor disposable (dirty). In local mode it always passes: ignored entries are deleted and listed in ignored_deletions."
         },
         "nested_repos": {
           "type": "object",
@@ -1241,7 +1241,7 @@
               }
             }
           ],
-          "description": "Nested .git files or directories anywhere below the worktree root (dirty)."
+          "description": "Nested .git files or directories anywhere below the worktree root (dirty). In local mode, a repo with no remote also fails on any initialized submodule or modules git dir."
         },
         "stash": {
           "type": "object",
@@ -1308,7 +1308,7 @@
               }
             }
           ],
-          "description": "Stash entries made in this worktree (dirty)."
+          "description": "Stash entries made in this worktree (dirty). In local mode an entry counts unless its parent is contained in the local base."
         },
         "unpushed_head": {
           "type": "object",
@@ -1420,7 +1420,7 @@
               }
             }
           ],
-          "description": "HEAD not pushed (interface: Reachability) and not --merged-head (unpushed)."
+          "description": "HEAD not pushed (interface: Reachability) and not --merged-head (unpushed). In local mode: HEAD not contained in the local base, or no usable base; --merged-head is refused."
         },
         "unpushed_branches": {
           "type": "object",
@@ -1510,7 +1510,7 @@
               }
             }
           ],
-          "description": "Side branches committed in this worktree and not pushed (unpushed)."
+          "description": "Side branches committed in this worktree and not pushed (unpushed). In local mode: side branches not contained in the local base, and commits that removal would leave without a reference."
         }
       },
       "additionalProperties": false,
@@ -1654,7 +1654,7 @@
             "string",
             "null"
           ],
-          "description": "The resolved base ref the new branch was created from: refs/heads/<b>, the remote's branch (read from the mirror) when the remote has it, else the clone's local branch; null if none was used."
+          "description": "The resolved base ref the new branch was created from: refs/heads/<b>, the remote's branch (read from the mirror) when the remote has it, else the clone's local branch; null if none was used. In local mode it is always the clone's local branch."
         },
         "base_sha": {
           "oneOf": [
