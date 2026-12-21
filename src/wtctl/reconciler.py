@@ -506,6 +506,11 @@ class Reconciler:
     def tips_for(self, rec: Record) -> tuple[Mirror | None, Tips | None]:
         """The clone's mirror and its refreshed tips (once per clone and run); a failed refresh
         is reported ``fetch_failed`` and nothing counts as pushed."""
+        if rec["remote"] is None:
+            # made without a remote (a repo with no remote, or one that has a remote now): no
+            # mirror and no fetch url, nothing counts as pushed and nothing is reported
+            # todo(#121): local-base containment for these records
+            return None, None
         key = rec["clone_path"]
         if key not in self._tips:
             st = Status(self.ctx, dict(rec))

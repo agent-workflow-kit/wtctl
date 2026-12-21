@@ -179,11 +179,27 @@ class ThrowawayCreator:
     # -- entry --------------------------------------------------------------------------------
 
     def run(self) -> Result:
+        self._check_no_remote_options()  # a usage error is not audited, as in parse_options
         try:
             return self._run()
         except WtctlError as exc:
             self._log("throwaway_create", audit.level_for(exc.exit_code), {"code": exc.code})
             raise
+
+    @property
+    def _no_remote(self) -> bool:
+        return self.config.repo(self.o.repo).remote is None
+
+    def _check_no_remote_options(self) -> None:
+        """A repo with no remote has no URL to copy from: only the clone can be the source."""
+        o = self.o
+        if not self._no_remote:
+            return
+        if o.source == "remote" or (o.source == "auto" and o.depth not in (None, 0, 1)):
+            raise UsageError(
+                f"repos.{o.repo} has no remote: a throwaway of it copies the clone "
+                "(--source local, or auto with --depth 0 or 1)"
+            )
 
     def _run(self) -> Result:
         self.git: Git = open_git(self.config, self.ctx.gateway)  # git_too_old (exit 12)
@@ -233,7 +249,7 @@ class ThrowawayCreator:
                 raise
             failure, res = exc, None
         if failure is not None:
-            if o.source == "local":
+            if o.source == "local" or self._no_remote:  # never falls back to a URL
                 raise failure
             if failure.code != "not_found":
                 self.warnings.append(f"no clone of {o.repo} will be used: {failure.message}")
@@ -629,14 +645,14 @@ class ThrowawayCreator:
     def _choose(self) -> Plan:
         o, res = self.o, self.res
         has = res is not None and clone_has_commit(self.git, res.common_dir, o.ref)
-        if o.source == "local":
+        if o.source == "local" or self._no_remote:
             if res is None or not has:
                 raise WtctlError(
                     "ref_not_found", f"the clone of {o.repo} does not hold commit {o.ref}"
                 )
         shallow = res is not None and is_shallow(res.common_dir)
         source, depth = choose_source(
-            o.source,
+            "local" if self._no_remote else o.source,
             explicit_depth=o.depth,
             default_depth=self.config.throwaway.depth,
             clone_has_ref=has,
