@@ -1032,7 +1032,8 @@ class Creator:
             try:
                 if not worktrees.delete_created_branch(self.git, common, plan.branch, created_sha):
                     notes.append(
-                        f"branch {plan.branch} was left (it moved, or could not be deleted)"
+                        f"branch {plan.branch} was left (it moved, is symbolic or "
+                        "could not be deleted)"
                     )
             except Exception as exc:  # noqa: BLE001 - cleanup must not mask the original error
                 notes.append(f"branch {plan.branch} was left ({exc})")

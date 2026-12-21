@@ -570,9 +570,19 @@ class Remover:
             self._plan_unplaced_branch(rec, plan)
         return plan
 
+    def _symbolic_branch(self, common: str, branch: str, plan: Plan) -> bool:
+        """A branch that is now a symbolic ref is kept: its tip is another branch's."""
+        if not worktrees.is_symbolic_branch(self.git, common, branch):
+            return False
+        plan.kept_reason = "unpushed"
+        self.warnings.append(f"the branch {_escape(branch)} is a symbolic ref; it was kept")
+        return True
+
     def _plan_unplaced_branch(self, rec: Record, plan: Plan) -> None:
         common, branch = rec["common_dir"], str(rec["branch"])
         ref = f"refs/heads/{branch}"
+        if self._symbolic_branch(common, branch, plan):
+            return
         r = self.git.run(
             ["rev-parse", "--verify", "-q", ref], git_dir=common, cwd=common, timeout=60
         )
@@ -803,6 +813,8 @@ class Remover:
         common = rec["common_dir"]
         branch = str(rec["branch"])
         ref = f"refs/heads/{branch}"
+        if self._symbolic_branch(common, branch, plan):
+            return
         r = self.git.run(
             ["rev-parse", "--verify", "-q", ref], git_dir=common, cwd=common, timeout=60
         )
