@@ -575,7 +575,9 @@ class Remover:
         if not worktrees.is_symbolic_branch(self.git, common, branch):
             return False
         plan.kept_reason = "unpushed"
-        self.warnings.append(f"the branch {_escape(branch)} is a symbolic ref; it was kept")
+        self.warnings.append(
+            f"the branch {_escape(branch)} {worktrees.SYMBOLIC_OR_UNREADABLE}; it was kept"
+        )
         return True
 
     def _plan_unplaced_branch(self, rec: Record, plan: Plan) -> None:

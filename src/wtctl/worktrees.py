@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from . import sparse, urls
 from .errors import UsageError, WtctlError
+from .gateway import GitResult
 from .gitsetup import private_dir
 from .hardgit import (
     Git,
@@ -244,16 +245,25 @@ def _local_config(git: Git, common_dir: str) -> dict[str, list[str]]:
     return out
 
 
-def is_symbolic_branch(git: Git, common_dir: str, branch: str) -> bool:
-    """Whether ``refs/heads/<branch>`` is a symbolic ref, dangling ones included. git follows
-    one when it creates or deletes the ref, so wtctl does neither. Anything but git's plain "not
-    a symbolic ref" (a loop, a broken ref, a timeout) counts as symbolic."""
-    r = git.run(
+# git gives the same answer for a broken ref as for a failed probe, so one wording covers both
+SYMBOLIC_OR_UNREADABLE = "is a symbolic ref or could not be read"
+
+
+def probe_symbolic_branch(git: Git, common_dir: str, branch: str) -> GitResult:
+    """``symbolic-ref -q`` on ``refs/heads/<branch>``; exit 1 is git's "not a symbolic ref"."""
+    return git.run(
         ["symbolic-ref", "-q", f"refs/heads/{branch}"],
         git_dir=common_dir,
         cwd=common_dir,
         timeout=60,
     )
+
+
+def is_symbolic_branch(git: Git, common_dir: str, branch: str) -> bool:
+    """Whether ``refs/heads/<branch>`` is a symbolic ref, dangling ones included. git follows
+    one when it creates or deletes the ref, so wtctl does neither. Anything but git's plain "not
+    a symbolic ref" (a loop, a broken ref, a timeout) counts as symbolic."""
+    r = probe_symbolic_branch(git, common_dir, branch)
     return r.timed_out or r.returncode != 1
 
 
@@ -278,7 +288,7 @@ def create_branch_ref(
         return tip if have.returncode == 0 and SHA.fullmatch(tip) else None
 
     if is_symbolic_branch(git, common_dir, branch):
-        raise create_failed(f"cannot create the branch {branch}: {ref} is a symbolic ref")
+        raise create_failed(f"cannot create the branch {branch}: {ref} {SYMBOLIC_OR_UNREADABLE}")
     try:
         r = git.run(
             ["update-ref", "--no-deref", ref, start, "0" * 40],

@@ -21,6 +21,18 @@ from wtctl import unwind, worktrees
 from wtctl.gateway import Gateway, GitResult
 from wtctl.hardgit import Git
 
+UNSURE = "is a symbolic ref or could not be read"
+# the ways ``git symbolic-ref`` can fail to answer: a broken ref, and a timeout
+UNREADABLE = [GitResult(128, b"", b"fatal"), GitResult(1, b"", b"", timed_out=True)]
+
+
+def unreadable(branch: str, result: GitResult) -> Spy:
+    def before(sub: str, argv: list[str], kw: dict[str, Any]) -> GitResult | None:
+        probe = sub == "symbolic-ref" and argv[-1] == f"refs/heads/{branch}"
+        return result if probe else None
+
+    return Spy(before=before)
+
 
 @pytest.fixture
 def w(tmp_path: Path, private_home: Path) -> RR:
@@ -37,7 +49,7 @@ def symbolic_target(w: CW, branch: str) -> str:
 
 def assert_kept(w: RR, d: dict[str, Any], target: str) -> None:
     assert d["branch_deleted"] is False and d["branch_kept_reason"] == "unpushed"
-    assert any("symbolic ref" in x for x in d["warnings"]), d["warnings"]
+    assert any(UNSURE in x for x in d["warnings"]), d["warnings"]
     assert w.refs()[f"refs/heads/{target}"] == w.shas["c3"]
     assert symbolic_target(w, "work") == f"refs/heads/{target}"
     assert w.state_of() == "removed" and not w.wt.exists()
@@ -161,7 +173,7 @@ def test_create_never_creates_through_a_dangling_symbolic_branch(
     w.build()
     point(w, branch, "not-there")
     err = refused(w.create(capsys, "--branch", branch), 12)
-    assert "symbolic ref" in err["message"]
+    assert UNSURE in err["message"]
     assert "refs/heads/not-there" not in w.refs()
     assert symbolic_target(w, branch) == "refs/heads/not-there"
     assert w.records() == [] and w.admin_entries() == []
@@ -186,3 +198,126 @@ def test_delete_created_branch_refuses_every_symbolic_ref(w: RR, state: str) -> 
     assert worktrees.delete_created_branch(git, str(w.clone / ".git"), "sym", sha) is False
     assert w.refs() == before
     assert (w.clone / ".git" / "refs" / "heads" / "sym").is_file()
+
+
+@pytest.mark.parametrize("result", UNREADABLE)
+def test_remove_keeps_a_branch_that_cannot_be_read(w: RR, capsys, result: GitResult) -> None:  # noqa: ANN001
+    w.start(capsys)
+    w.git_runner = unreadable("work", result)
+    d = w.removed()
+    assert d["branch_deleted"] is False and d["branch_kept_reason"] == "unpushed"
+    assert any(UNSURE in x for x in d["warnings"]), d["warnings"]
+    assert w.refs()["refs/heads/work"] == w.shas["c3"]
+
+
+@pytest.mark.parametrize("result", UNREADABLE)
+def test_delete_created_branch_keeps_a_branch_that_cannot_be_read(w: RR, result: GitResult) -> None:
+    w.build()
+    git = Git(Gateway(git_runner=unreadable("local-b", result)), GIT, str(w.home))
+    common = str(w.clone / ".git")
+    assert worktrees.delete_created_branch(git, common, "local-b", w.shas["c3"]) is False
+    assert w.refs()["refs/heads/local-b"] == w.shas["c3"]
+
+
+# -- create refuses a symbolic branch while planning -------------------------------------------
+
+
+@pytest.mark.parametrize("dry", [False, True])
+@pytest.mark.parametrize(
+    ("branch", "target"),
+    [
+        ("alias", "refs/heads/main"),  # checked out in the clone
+        ("alias", "refs/tags/v1"),
+        ("alias", "refs/heads/not-there"),  # an existing name's plan, dangling
+        ("feature/remote-only", "refs/heads/not-there"),  # a track plan
+    ],
+)
+def test_create_refuses_a_symbolic_branch_before_doing_anything(
+    w: RR,
+    capsys,  # noqa: ANN001
+    branch: str,
+    target: str,
+    dry: bool,
+) -> None:
+    w.build()
+    w.g(["tag", "v1", "main"])
+    w.g(["symbolic-ref", f"refs/heads/{branch}", target])
+    before = w.snapshot()
+    spy = Spy()
+    extra = ["--dry-run"] if dry else []
+    r = cli_spy(w, spy, "--branch", branch, "--no-bootstrap", *extra)
+    err = refused(r, 12)
+    assert err["code"] == "create_failed" and UNSURE in err["message"]
+    assert w.snapshot() == before and not w.root.exists()
+    assert symbolic_target(w, branch) == target
+    assert w.records() == [] and "update-ref" not in spy.subs()
+
+
+def test_create_refuses_a_branch_that_cannot_be_read(w: RR) -> None:
+    w.build()
+    r = cli_spy(w, unreadable("local-b", UNREADABLE[0]), "--branch", "local-b", "--dry-run")
+    assert UNSURE in refused(r, 12)["message"]
+
+
+def test_create_checks_again_before_creating_the_ref(w: RR) -> None:
+    w.build()
+    checks: list[int] = []
+
+    def before(sub: str, argv: list[str], kw: dict[str, Any]) -> None:
+        if sub == "symbolic-ref" and argv[-1] == "refs/heads/late":
+            checks.append(1)
+            if len(checks) == 2:  # past planning, at the ref's creation
+                point(w, "late", "not-there")
+
+    r = cli_spy(w, Spy(before=before), "--branch", "late", "--base", "main", "--no-bootstrap")
+    assert UNSURE in refused(r, 12)["message"]
+    assert "refs/heads/not-there" not in w.refs()
+    assert symbolic_target(w, "late") == "refs/heads/not-there"
+    assert w.records() == [] and w.admin_entries() == []
+
+
+def test_a_retry_still_returns_the_record_of_a_branch_made_symbolic(w: RR, capsys) -> None:  # noqa: ANN001
+    w.build()
+    argv = ("--name", "n", "--branch", "work", "--base", "main", "--holder", "h", "--no-bootstrap")
+    first = ok(w.create(capsys, *argv))
+    point(w, "work", "local-b")
+    again = ok(w.create(capsys, *argv))
+    assert again["reused"] is True and again["record"]["id"] == first["record"]["id"]
+
+
+@pytest.mark.parametrize("target", ["not-there", "loop-back"])
+def test_a_symbolic_template_branch_name_is_taken(
+    w: RR,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+    target: str,
+) -> None:
+    w.build()
+
+    def fixed(self) -> str:  # noqa: ANN001
+        self.reserve_id("wt-aaaaaaaa")
+        return "wt-aaaaaaaa"
+
+    monkeypatch.setattr("wtctl.state.State.allocate_id", fixed)
+    point(w, "wt/aaaaaaaa", target)
+    if target == "loop-back":
+        point(w, target, "wt/aaaaaaaa")
+    data = ok(w.create(capsys, "--no-bootstrap"))
+    assert data["record"]["branch"] == "wt/aaaaaaaa-2"
+    ref = w.clone / ".git" / "refs" / "heads" / "wt" / "aaaaaaaa"
+    assert ref.read_text() == f"ref: refs/heads/{target}\n"  # untouched
+
+
+def test_a_probe_timeout_does_not_try_the_next_template_name(w: RR) -> None:
+    w.build()
+    probes: list[str] = []
+
+    def before(sub: str, argv: list[str], kw: dict[str, Any]) -> GitResult | None:
+        if sub != "symbolic-ref" or not argv[-1].startswith("refs/heads/wt/"):
+            return None
+        probes.append(argv[-1])
+        return UNREADABLE[1]
+
+    r = cli_spy(w, Spy(before=before), "--no-bootstrap")
+    assert UNSURE in refused(r, 12)["message"]
+    assert len(probes) == 1 and w.records() == []
