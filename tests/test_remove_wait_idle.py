@@ -6,6 +6,7 @@ It only waits: the verdict is the in-use check's, and every check runs after the
 from __future__ import annotations
 
 import os
+import shutil
 import signal
 import subprocess
 import time
@@ -19,6 +20,7 @@ from tests.removallib import FakeScanner
 from tests.removelib import RR
 from tests.test_remove_review1 import make_partial
 from tests.throwlib import TW
+from wtctl import inuse
 from wtctl.gateway import Gateway, ProcessInfo, ScannerUnavailable, SystemClock
 
 
@@ -251,6 +253,169 @@ def test_a_human_only_refusal_does_not_wait(w: RR, clock: Clock) -> None:
     assert clock.slept == []
 
 
+# -- what the waits must not miss --------------------------------------------------------------
+
+
+def test_pointers_written_back_during_a_partial_wait_run_the_content_checks(
+    w: RR, clock: Clock
+) -> None:
+    pointer = (w.wt / ".git").read_text()
+    make_partial(w)
+    busy_until(w, clock, 2)
+
+    def restore() -> None:
+        (w.wt / ".git").write_text(pointer)
+        (w.wt / "late.txt").write_text("new work")
+
+    once(clock, restore)
+    err = w.refused("--wait-idle", "5s", human=True)
+    assert err["reason"] == "dirty"
+    assert (w.wt / "late.txt").read_text() == "new work" and w.admin.is_dir()
+    assert w.state_of() == "partial"
+
+
+def after_hook(w: RR, clock: Clock) -> Path:
+    """A process that is inside the tree for one sleep once the pre-remove hook has run."""
+    hook_ran = w.tmp / "hook-ran"
+    w.top["hooks"] = {"pre-remove": [{"cmd": f"touch {hook_ran}"}]}
+    scanner = Busy(lambda: hook_ran.exists() and not clock.slept)
+    scanner.path = str(w.wt)
+    w.scanner = scanner
+    return hook_ran
+
+
+def nested_repo(w: RR) -> Path:
+    path = w.wt / "node_modules" / "x"
+    path.mkdir(parents=True)
+    w.g(["init", "-q"], cwd=path)
+    w.commit("only-copy", path)
+    return path
+
+
+def test_what_the_awaited_process_wrote_is_checked_after_the_second_wait(
+    w: RR, clock: Clock
+) -> None:
+    after_hook(w, clock)
+    once(clock, lambda: nested_repo(w))
+    err = w.refused("--wait-idle", "5s")
+    assert err["reason"] == "dirty" and err["checks"]["nested_repos"]["status"] == "fail"
+    assert (w.wt / "node_modules" / "x" / ".git").is_dir() and w.intact()
+
+
+def test_a_second_wait_with_no_change_still_removes(w: RR, clock: Clock) -> None:
+    hook_ran = after_hook(w, clock)
+    w.removed("--wait-idle", "5s")
+    assert hook_ran.exists() and clock.slept == [1.0] and not w.wt.exists()
+
+
+def test_what_force_overrode_is_not_refused_after_the_second_wait(w: RR, clock: Clock) -> None:
+    after_hook(w, clock)
+    (w.wt / "mine.txt").write_text("overridden")
+    nested_repo(w)
+    w.removed("--wait-idle", "5s", "--force", human=True)
+    assert clock.slept == [1.0] and not w.wt.exists()
+
+
+def slow_walk(monkeypatch: pytest.MonkeyPatch, clock: Clock, seconds: float = 7.0) -> None:
+    real = inuse.collect_dir_ids
+
+    def walk(*args: Any, **kw: Any) -> Any:
+        clock.offset += seconds
+        return real(*args, **kw)
+
+    monkeypatch.setattr(inuse, "collect_dir_ids", walk)
+
+
+def test_the_walk_and_the_first_scan_are_not_charged_to_the_wait(
+    w: RR, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_walk(monkeypatch, clock)
+    scans: list[int] = []
+
+    def busy() -> bool:
+        if not scans:
+            clock.offset += 7.0  # a slow first scan
+        scans.append(1)
+        return not clock.slept
+
+    scanner = Busy(busy)
+    scanner.path = str(w.wt)
+    w.scanner = scanner
+    w.removed("--wait-idle", "5s")
+    assert clock.slept == [1.0]
+
+
+def test_an_idle_first_wait_leaves_the_whole_budget_for_the_second(
+    w: RR, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slow_walk(monkeypatch, clock)
+    hook_ran = w.tmp / "hook-ran"
+    w.top["hooks"] = {"pre-remove": [{"cmd": f"touch {hook_ran}"}]}
+    scanner = Busy(lambda: hook_ran.exists() and len(clock.slept) < 2)
+    scanner.path = str(w.wt)
+    w.scanner = scanner
+    w.removed("--wait-idle", "5s")
+    assert clock.slept == [1.0, 1.0]
+
+
+def test_time_between_the_waits_is_not_charged(
+    w: RR, clock: Clock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl import remover
+
+    hooked: list[float] = []
+    real = remover.Remover._pre_hooks
+
+    def slow_hooks(self: remover.Remover) -> None:
+        real(self)
+        clock.offset += 100.0
+        hooked.append(clock.offset)
+
+    monkeypatch.setattr(remover.Remover, "_pre_hooks", slow_hooks)
+    scanner = Busy(lambda: not clock.slept or (bool(hooked) and clock.offset < hooked[0] + 2))
+    scanner.path = str(w.wt)
+    w.scanner = scanner
+    w.removed("--wait-idle", "5s")
+    assert clock.slept == [1.0, 1.0, 1.0]
+
+
+def test_a_process_matched_only_by_its_cwd_identity_is_waited_for(w: RR, clock: Clock) -> None:
+    st = w.wt.stat()
+
+    class Sandboxed(FakeScanner):
+        def scan(self, target: str | None = None) -> list[ProcessInfo]:
+            if clock.offset >= 2:
+                return []
+            return [ProcessInfo(999999, "boxed", "/elsewhere", (), cwd_id=(st.st_dev, st.st_ino))]
+
+    w.scanner = Sandboxed()
+    w.removed("--wait-idle", "5s")
+    assert clock.slept == [1.0, 1.0]
+
+
+def test_the_record_is_resolved_again_after_the_wait(w: RR, clock: Clock) -> None:
+    busy_until(w, clock, 2)
+    once(clock, lambda: w.db_exec("UPDATE records SET owned = 0 WHERE id = ?", w.rid))
+    w.refused("--wait-idle", "5s", code=13)
+    assert w.intact()
+
+
+def test_the_record_is_read_again_after_a_partial_wait(w: RR, clock: Clock) -> None:
+    make_partial(w)
+    busy_until(w, clock, 2)
+    once(clock, lambda: w.db_exec("UPDATE records SET admin_dir = NULL WHERE id = ?", w.rid))
+    err = w.refused("--wait-idle", "5s", human=True)
+    assert err["reason"] == "main_worktree"
+    assert w.wt.is_dir() and w.admin.is_dir()
+
+
+def test_a_partial_record_with_pointers_is_waited_for(w: RR, clock: Clock) -> None:
+    make_partial(w, drop_dotgit=False)
+    busy_until(w, clock, 2)
+    w.removed("--wait-idle", "5s", human=True)
+    assert clock.slept == [1.0, 1.0] and not w.wt.exists()
+
+
 # -- real processes ----------------------------------------------------------------------------
 
 
@@ -349,3 +514,20 @@ def test_a_replaced_throwaway_is_not_waited_for(t: Throw) -> None:
     t.path.mkdir()
     t.w.failed(t.rm("--wait-idle", "5s"), 20)
     assert t.clock.slept == [] and t.path.is_dir()
+
+
+def test_the_throwaway_record_is_read_again_after_the_wait(t: Throw) -> None:
+    hook_ran = t.w.tmp / "hook-ran"
+    t.w.top["hooks"] = {"pre-remove": [{"cmd": f"touch {hook_ran}"}]}
+    t.busy_until(2)
+    once(t.clock, lambda: t.w.set_state(t.rec["id"], "creating"))
+    t.w.failed(t.rm("--wait-idle", "5s"), 12)
+    assert not hook_ran.exists() and t.path.is_dir()
+
+
+def test_a_throwaway_whose_directory_is_gone_is_waited_for(t: Throw) -> None:
+    t.busy_until(2)
+    shutil.rmtree(t.path)
+    r = t.rm("--wait-idle", "5s")
+    assert r.code == 0, r.err
+    assert t.clock.slept == [1.0, 1.0] and t.w.state_of(t.rec["id"]) == "gone"

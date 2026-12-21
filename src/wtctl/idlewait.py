@@ -50,22 +50,33 @@ class IdleWait:
     def pending(self) -> bool:
         return self.left > 0
 
-    def wait(self, record: dict[str, Any], check_lease: Callable[[], None]) -> None:
+    def wait(self, record: dict[str, Any], check_lease: Callable[[], None]) -> bool:
         """Scan about once a second until no process is found, the scan is unavailable (not
-        retried) or the budget is spent. ``check_lease`` raises when the record lease is lost."""
+        retried) or the budget is spent. ``check_lease`` raises when the record lease is lost.
+        Returns True when a process was found, that is when there was anything to wait for.
+
+        Only waiting is charged to the budget: it counts from the first scan that finds a
+        process, not the directory walk or that scan."""
         if not self.pending:
-            return
+            return False
         gateway = self.ctx.gateway
-        start = gateway.clock.monotonic()
         limit = self.ctx.config.remove.nested_scan_limit
         # once per wait, and outside the removal's walk budget: the checks keep all of theirs
         ids, _ = inuse.collect_dir_ids(self.ctx.state, record, limit=limit)
-        while True:
+
+        def busy() -> bool:
             check_lease()
-            if inuse.check_in_use(gateway, record["path"], ids).status != "fail":
-                break
+            return inuse.check_in_use(gateway, record["path"], ids).status == "fail"
+
+        if not busy():
+            return False
+        start = gateway.clock.monotonic()
+        while True:
             remaining = self.left - (gateway.clock.monotonic() - start)
             if remaining <= 0:
                 break
             gateway.sleep(min(INTERVAL, remaining))
+            if not busy():
+                break
         self.left = max(0.0, self.left - (gateway.clock.monotonic() - start))
+        return True

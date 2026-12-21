@@ -109,16 +109,23 @@ class ThrowawayRemover:
         return self._finish(removed, "removed")
 
     def _await_located(self, rec: Record) -> Record:
-        """``--wait-idle``: wait once, for a directory that is verifiably the throwaway, before
-        the first in-use check."""
+        """``--wait-idle``: wait once, for a directory that is verifiably the throwaway (or
+        verifiably absent from its root), before the first in-use check."""
         wait = idlewait.IdleWait(self.ctx, self.o.wait_idle)
-        if not wait.pending or not idlewait.locatable(self.ctx, rec):
+        if not wait.pending or not (idlewait.locatable(self.ctx, rec) or self._absent(rec)):
             return rec
         wait.wait(rec, self._check_lease)
         rec = self.rec = self._fresh()
         if rec["state"] not in ("active", "partial"):
             raise WtctlError("busy", f"record {self.rid} changed while it was being removed")
         return rec
+
+    def _absent(self, rec: Record) -> bool:
+        """The throwaway root verifies and the directory's name is not in it."""
+        try:
+            return self._probe(rec)
+        except WtctlError:
+            return False
 
     # -- state --------------------------------------------------------------------------------
 
