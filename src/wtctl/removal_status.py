@@ -170,7 +170,7 @@ class Status:
 
     def mirror_for(self) -> Mirror:
         r = self.record
-        if r.get("remote") is None:  # made without a remote: there is nothing to mirror
+        if r["remote"] is None:  # made without a remote: there is nothing to mirror
             raise WtctlError("fetch_failed", f"{r['id']} was made without a remote")
         url = r.get("fetch_url")
         if not url:
@@ -194,7 +194,7 @@ class Status:
     def fetch(self) -> tuple[Mirror | None, Tips | None]:
         """Refresh the mirror, waiting at most 5 s for the per-clone lease (never ``busy``). A
         record made without a remote has no mirror: ``(None, None)``, nothing counts as pushed."""
-        if self.record.get("remote") is None:
+        if self.record["remote"] is None:
             return None, None
         try:
             mirror = self.mirror_for()

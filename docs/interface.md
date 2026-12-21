@@ -687,7 +687,7 @@ The base is **unavailable**, and then nothing is contained, when:
 ### Reconcile and adopt in local mode
 
 - [`reconcile`](#reconcile) never refreshes a mirror for a local-mode repo and reports no `fetch_failed` for it. For a missing owned record, the entry's `HEAD` and **every** commit of its attributed `HEAD` reflog must be contained in the record's base; being pushed, or on some other local branch, does not count. The `locked`, `modules/`, per-worktree refs and pointer conditions are unchanged. Otherwise the entry is kept and reported `kept_unpushed`, also when the base is unavailable, and also for a reflog that still names an amended or rebased commit; a human inspects it and runs `forget`. `gone_with_unpushed` means the kept branch's tip is not contained. Reconcile still deletes no branch.
-- [`adopt`](#adopt) works without a remote: with no `--repo`, a configured `remote: null` repo whose `clone` is the worktree's clone identifies it without reading the clone's `origin`, which is ignored (two such repos cannot share a clone, [No remote](#local-no-remote)). An adopted record has no base and uses the configured one.
+- [`adopt`](#adopt) works without a remote: with no `--repo`, a configured `remote: null` repo whose `clone` is the worktree's clone identifies it without reading the clone's `origin`, which is ignored (two such repos cannot share a clone, [No remote](#local-no-remote)). When the clone matches a `remote: null` repo, that repo is selected without reading `origin`, even if a repo with a remote is configured with the same clone path; use `--repo` to pick the other. An adopted record has no base and uses the configured one.
 
 ### Changing the mode
 
