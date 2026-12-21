@@ -441,11 +441,45 @@ class Creator:
     def _resolve_base(self, heads: dict[str, str], tips: Tips | None) -> tuple[str, str]:
         name = self._default_base()
         ref = f"refs/heads/{name}"
+        if self.settings.local_mode:
+            return ref, self._local_base(heads, name, ref)
         if tips is not None and ref in tips.refs:
             return ref, tips.refs[ref]
         if ref in heads:
             return ref, heads[ref]
         raise WtctlError("ref_not_found", f"base branch {name!r} was not found for {self.o.repo}")
+
+    def _local_base(self, heads: dict[str, str], name: str, ref: str) -> str:
+        """The base in local mode (Create in local mode): the tip of the clone's local branch of
+        exactly that name, never the mirror's and never ``refs/remotes/``. A symbolic ref is no
+        base: git would read another branch through it."""
+        sha = heads.get(ref)
+        if (
+            sha is None
+            or worktrees.is_symbolic_branch(self.git, self.res.common_dir, name)
+            or not clone_has_commit(self.git, self.res.common_dir, sha)
+        ):
+            raise WtctlError(
+                "ref_not_found",
+                f"{self.o.repo} is in local mode and has no usable local branch {name!r} (it is "
+                f"missing or symbolic): create or update the local branch {name!r}",
+            )
+        return sha
+
+    def _record_base(
+        self, heads: dict[str, str], tips: Tips | None
+    ) -> tuple[str | None, str | None]:
+        """``(base, base_sha)`` for a new or detached worktree. With ``--ref`` and no ``--base``
+        no base is needed; local mode still records the one that resolves, for removal."""
+        if self.o.ref is None or self.o.base is not None:
+            return self._resolve_base(heads, tips)
+        if self.settings.local_mode:
+            try:
+                return self._resolve_base(heads, tips)
+            except WtctlError as exc:
+                if exc.code != "ref_not_found":
+                    raise
+        return None, None
 
     def _check_ref_commit(self, sha: str, tips: Tips | None) -> None:
         """A ``--ref`` must be a commit in the clone or in the mirror."""
@@ -461,9 +495,7 @@ class Creator:
         if o.ref is not None:
             self._check_ref_commit(o.ref, tips)
         if branch is None:  # --detach
-            base = base_sha = None
-            if o.ref is None or o.base is not None:
-                base, base_sha = self._resolve_base(heads, tips)
+            base, base_sha = self._record_base(heads, tips)
             return Plan("detached", None, o.ref or base_sha, base, base_sha, False)
         self._check_in_use(branch, live)
         # after the in-use check, so an idempotent retry still gets its record back
@@ -496,9 +528,7 @@ class Creator:
                 reason="branch_exists",
                 details={"tip": variant},
             )
-        base = base_sha = None
-        if o.ref is None or o.base is not None:
-            base, base_sha = self._resolve_base(heads, tips)
+        base, base_sha = self._record_base(heads, tips)
         start = o.ref or base_sha
         return Plan("new", branch, start, base, base_sha, True)
 
