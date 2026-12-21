@@ -168,7 +168,9 @@ def _branch(
         if worktrees.delete_created_branch(git, common, branch, sha):
             out.branch_deleted = True
         else:
-            out.notes.append(f"branch {branch} was left (it moved, or could not be deleted)")
+            out.notes.append(
+                f"branch {branch} was left (it moved, is symbolic or could not be deleted)"
+            )
             return
         out.notes += worktrees.remove_upstream(git, common, branch, written)
     except Exception as exc:  # noqa: BLE001 - cleanup must not mask the original error

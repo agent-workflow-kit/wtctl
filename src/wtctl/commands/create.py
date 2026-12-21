@@ -403,11 +403,25 @@ class Creator:
                             details={"tip": tip},
                         )
                     continue
+                if not explicit and self._symbolic_name(branch):
+                    continue
                 return name, branch, path
             return name, o.branch, path
         raise WtctlError(
             "create_failed", f"no free name for {o.repo} among {naming.MAX_SUFFIX} candidates"
         )
+
+    def _symbolic_name(self, branch: str) -> bool:
+        """Whether a template-built branch is taken by a ref ``for-each-ref`` does not list (a
+        dangling or looping symbolic ref). A timeout ends the command: trying the next of up to
+        ``MAX_SUFFIX`` names would wait that long again for each."""
+        r = worktrees.probe_symbolic_branch(self.git, self.res.common_dir, branch)
+        if r.timed_out:
+            raise worktrees.create_failed(
+                f"cannot use the branch {branch}: refs/heads/{branch} "
+                f"{worktrees.SYMBOLIC_OR_UNREADABLE}"
+            )
+        return r.returncode != 1
 
     # -- classification (step 9) -------------------------------------------------------------
 
@@ -452,6 +466,12 @@ class Creator:
                 base, base_sha = self._resolve_base(heads, tips)
             return Plan("detached", None, o.ref or base_sha, base, base_sha, False)
         self._check_in_use(branch, live)
+        # after the in-use check, so an idempotent retry still gets its record back
+        if worktrees.is_symbolic_branch(self.git, self.res.common_dir, branch):
+            raise worktrees.create_failed(
+                f"cannot use the branch {branch}: refs/heads/{branch} "
+                f"{worktrees.SYMBOLIC_OR_UNREADABLE}"
+            )
         local = heads.get(f"refs/heads/{branch}")
         remote = None if tips is None else tips.refs.get(f"refs/heads/{branch}")
         if local is not None or (o.branch is not None and remote is not None):
@@ -1032,7 +1052,8 @@ class Creator:
             try:
                 if not worktrees.delete_created_branch(self.git, common, plan.branch, created_sha):
                     notes.append(
-                        f"branch {plan.branch} was left (it moved, or could not be deleted)"
+                        f"branch {plan.branch} was left (it moved, is symbolic or "
+                        "could not be deleted)"
                     )
             except Exception as exc:  # noqa: BLE001 - cleanup must not mask the original error
                 notes.append(f"branch {plan.branch} was left ({exc})")

@@ -17,6 +17,7 @@ from typing import NamedTuple
 
 from . import sparse, urls
 from .errors import UsageError, WtctlError
+from .gateway import GitResult
 from .gitsetup import private_dir
 from .hardgit import (
     Git,
@@ -244,12 +245,35 @@ def _local_config(git: Git, common_dir: str) -> dict[str, list[str]]:
     return out
 
 
+# git gives the same answer for a broken ref as for a failed probe, so one wording covers both
+SYMBOLIC_OR_UNREADABLE = "is a symbolic ref or could not be read"
+
+
+def probe_symbolic_branch(git: Git, common_dir: str, branch: str) -> GitResult:
+    """``symbolic-ref -q`` on ``refs/heads/<branch>``; exit 1 is git's "not a symbolic ref"."""
+    return git.run(
+        ["symbolic-ref", "-q", f"refs/heads/{branch}"],
+        git_dir=common_dir,
+        cwd=common_dir,
+        timeout=60,
+    )
+
+
+def is_symbolic_branch(git: Git, common_dir: str, branch: str) -> bool:
+    """Whether ``refs/heads/<branch>`` is a symbolic ref, dangling ones included. git follows
+    one when it creates or deletes the ref, so wtctl does neither. Anything but git's plain "not
+    a symbolic ref" (a loop, a broken ref, a timeout) counts as symbolic."""
+    r = probe_symbolic_branch(git, common_dir, branch)
+    return r.timed_out or r.returncode != 1
+
+
 def create_branch_ref(
     git: Git, common_dir: str, branch: str, start: str, on_created: Callable[[], None]
 ) -> None:
     """Create ``refs/heads/<branch>`` at ``start`` only if it does not exist (``update-ref`` with
     the all-zero old value), so a branch this call owns was never anybody else's. A branch that
-    exists (also one a case-insensitive file system folds onto) is ``branch_exists``.
+    exists (also one a case-insensitive file system folds onto) is ``branch_exists``; a symbolic
+    ref, which git would create the branch *through*, is ``create_failed``.
 
     ``on_created`` is called as soon as the ref is known to be ours: on success, and when the
     command timed out or was interrupted but the ref now holds ``start`` (it was create-only, so
@@ -263,9 +287,14 @@ def create_branch_ref(
         tip = have.out.strip()
         return tip if have.returncode == 0 and SHA.fullmatch(tip) else None
 
+    if is_symbolic_branch(git, common_dir, branch):
+        raise create_failed(f"cannot create the branch {branch}: {ref} {SYMBOLIC_OR_UNREADABLE}")
     try:
         r = git.run(
-            ["update-ref", ref, start, "0" * 40], git_dir=common_dir, cwd=common_dir, timeout=60
+            ["update-ref", "--no-deref", ref, start, "0" * 40],
+            git_dir=common_dir,
+            cwd=common_dir,
+            timeout=60,
         )
     except BaseException:
         try:
@@ -375,9 +404,13 @@ def remove_upstream(
 
 
 def delete_created_branch(git: Git, common_dir: str, branch: str, sha: str) -> bool:
-    """Delete ``refs/heads/<branch>`` only if it still points at ``sha`` (compare-and-swap)."""
+    """Delete ``refs/heads/<branch>`` only if it still points at ``sha`` (compare-and-swap) and
+    is not a symbolic ref. ``--no-deref`` covers one made symbolic after that check: git then
+    removes the symbolic ref itself, never its target."""
+    if is_symbolic_branch(git, common_dir, branch):
+        return False
     r = git.run(
-        ["update-ref", "-d", f"refs/heads/{branch}", sha],
+        ["update-ref", "--no-deref", "-d", f"refs/heads/{branch}", sha],
         git_dir=common_dir,
         cwd=common_dir,
         timeout=60,
