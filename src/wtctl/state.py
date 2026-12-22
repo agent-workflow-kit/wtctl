@@ -172,6 +172,24 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
                 PRIMARY KEY (record_id, name))""",
         ),
     ),
+    (
+        5,
+        (
+            # The setup state of a record and the result of its teardown (#131), kept in the
+            # reservation row so that they outlive a deleted record, like the values. `setup_state`
+            # is pending, ok, failed or interrupted; `teardown` none, done, failed or skipped;
+            # `env_ready` is set once every env file was written; `results` is the JSON list of
+            # the last run of each event; `last_refusal` the reason of the last refusal.
+            "ALTER TABLE setup_reservations ADD COLUMN setup_state TEXT NOT NULL DEFAULT 'pending'"
+            " CHECK (setup_state IN ('pending','ok','failed','interrupted'))",
+            "ALTER TABLE setup_reservations ADD COLUMN teardown TEXT NOT NULL DEFAULT 'none'"
+            " CHECK (teardown IN ('none','done','failed','skipped'))",
+            "ALTER TABLE setup_reservations ADD COLUMN env_ready INTEGER NOT NULL DEFAULT 0"
+            " CHECK (env_ready IN (0,1))",
+            "ALTER TABLE setup_reservations ADD COLUMN results TEXT NOT NULL DEFAULT '[]'",
+            "ALTER TABLE setup_reservations ADD COLUMN last_refusal TEXT",
+        ),
+    ),
 )
 
 # The format of every baseline wtctl records now; a record without a baseline_meta row is 1.
@@ -179,6 +197,8 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
 # are skipped and recorded as ``linked-worktree`` items (#71).
 # 4: the admin entry's ``info/sparse-checkout`` is an item when it exists (#31).
 BASELINE_FORMAT = 4
+SETUP_STATES = ("pending", "ok", "failed", "interrupted")
+TEARDOWN_STATES = ("none", "done", "failed", "skipped")
 LINKED_BASELINE_FORMAT = 3
 LINKS_BASELINE_FORMAT = 2
 LEGACY_BASELINE_FORMAT = 1
@@ -721,6 +741,11 @@ class State:
             "main_names": json.loads(row["main_names"]),
             "scripts": bool(row["scripts"]),
             "started": bool(row["started"]),
+            "setup_state": row["setup_state"],
+            "teardown": row["teardown"],
+            "env_ready": bool(row["env_ready"]),
+            "results": json.loads(row["results"]),
+            "last_refusal": row["last_refusal"],
             "values": [dict(v) for v in values],
         }
 
@@ -739,6 +764,50 @@ class State:
             cur = c.execute(
                 "UPDATE setup_reservations SET started = 1 WHERE record_id = ?", (record_id,)
             )
+            return cur.rowcount == 1
+
+    def set_setup_state(self, record_id: str, state: str, *, only_from: Sequence[str] = ()) -> bool:
+        """Set the setup state (``pending``, ``ok``, ``failed`` or ``interrupted``) of a record's
+        reservation. With ``only_from`` the change is a compare-and-set on the current state, so a
+        ``failed`` is never turned back into ``ok``. False when nothing changed."""
+        if state not in SETUP_STATES:
+            raise ValueError(f"unknown setup state {state!r}")
+        sql = "UPDATE setup_reservations SET setup_state = ? WHERE record_id = ?"
+        args: list[Any] = [state, record_id]
+        if only_from:
+            sql += f" AND setup_state IN ({','.join('?' * len(only_from))})"
+            args += list(only_from)
+        with self._txn() as c:
+            return c.execute(sql, args).rowcount == 1
+
+    def mark_env_ready(self, record_id: str) -> bool:
+        """Every env file of the record was written (setup is *env-ready*)."""
+        with self._txn() as c:
+            cur = c.execute(
+                "UPDATE setup_reservations SET env_ready = 1 WHERE record_id = ?", (record_id,)
+            )
+            return cur.rowcount == 1
+
+    def set_teardown(
+        self, record_id: str, state: str, results: Sequence[Mapping[str, Any]] = ()
+    ) -> bool:
+        """Store what the teardown did (``done``, ``failed``, ``skipped``) and the results of the
+        events it ran. False when the record has no reservation."""
+        if state not in TEARDOWN_STATES:
+            raise ValueError(f"unknown teardown state {state!r}")
+        with self._txn() as c:
+            cur = c.execute(
+                "UPDATE setup_reservations SET teardown = ?, results = ? WHERE record_id = ?",
+                (state, json.dumps(list(results), sort_keys=True), record_id),
+            )
+            return cur.rowcount == 1
+
+    def release_reservation(self, record_id: str) -> bool:
+        """Drop a reservation whatever its state (the values become free). Only after a teardown
+        that succeeded, for a record whose scripts are disabled, or by a human (``release``,
+        TODO(#133)). True when a row was deleted."""
+        with self._txn() as c:
+            cur = c.execute("DELETE FROM setup_reservations WHERE record_id = ?", (record_id,))
             return cur.rowcount == 1
 
     def release_unstarted(self, record_id: str) -> bool:

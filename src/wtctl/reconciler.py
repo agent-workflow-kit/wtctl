@@ -253,6 +253,8 @@ class Reconciler:
         if kind == "absent":
             branch = self.branch_kept(rec)
             if self.move(rec, "creating", "gone", "abandon", last_error="the creator died"):
+                if not self.dry:  # a setup that never started holds nothing: release its values
+                    self.state.release_unstarted(rec["id"])
                 extra = {"branch": branch} if branch else {}
                 self.report("abandoned", id=rec["id"], path=rec["path"], **extra)
             return
@@ -335,6 +337,8 @@ class Reconciler:
             bootstrap_state="interrupted",
         )  # fmt: skip
         if done:
+            # a setup that was cut off: never `reused` (TODO(#133): reservation_held reporting)
+            self.state.set_setup_state(rec["id"], "interrupted", only_from=("pending",))
             if not cone_ok:
                 self.state.set_sparse(rec["id"], [])
             self.report("adopted_after_crash", id=rec["id"], path=rec["path"])
