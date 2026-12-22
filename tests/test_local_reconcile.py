@@ -8,6 +8,7 @@ Real git in isolated repositories (a private HOME), no network: the world is ``t
 from __future__ import annotations
 
 import sqlite3
+import time
 from pathlib import Path
 from typing import Any
 
@@ -274,6 +275,127 @@ def test_a_base_reset_between_the_check_and_the_deletion_keeps_the_entry(w: NR) 
     assert entry(rec) and state(w, rec) == "missing"
     assert not [c for c in data["changes"] if c["action"] == "admin_entry_delete"]
     w.git_runner = NoNetwork()
+
+
+def merged_and_vanished(w: NR) -> dict[str, Any]:
+    """A merged worktree whose directory is gone and which one run has already seen missing."""
+    rec = w.made("--name", "one", "--detach")
+    work = w.commit("w1", wt_of(rec))
+    w.g(["merge", "-q", "--ff-only", work], w.solo)
+    w.vanish(rec)
+    w.reconciled()
+    w.clock.advance(2 * 3600)
+    return rec
+
+
+def on_second_base_read(w: NR, act: Any) -> Hook:
+    """A runner that runs ``act`` just before the second read of the base (the re-check in the
+    clone lease; the first read is the verdict)."""
+    reads = {"n": 0}
+
+    def second_read(sub: str, argv: list[str]) -> bool:
+        if reads_base(sub, argv):
+            reads["n"] += 1
+        return reads["n"] == 2 and reads_base(sub, argv)
+
+    return Hook(w, second_read, act)
+
+
+def kept_by_the_recheck(w: NR, rec: dict[str, Any], spy: Hook) -> None:
+    w.git_runner = spy
+    data = w.reconciled()
+    assert spy.fired == 1
+    assert entry(rec) and state(w, rec) == "missing"
+    assert not [c for c in data["changes"] if c["action"] == "admin_entry_delete"]
+    w.git_runner = NoNetwork()
+
+
+def test_a_head_change_between_the_check_and_the_deletion_keeps_the_entry(w: NR) -> None:
+    rec = merged_and_vanished(w)
+    other = w.g(["commit-tree", "-p", w.solo_sha, "-m", "elsewhere", "main^{tree}"], w.solo)
+    admin = Path(rec["admin_dir"])
+    spy = on_second_base_read(w, lambda: w.g(["update-ref", "--no-deref", "HEAD", other], admin))
+    kept_by_the_recheck(w, rec, spy)
+    assert w.g(["rev-parse", "HEAD"], admin) == other
+
+
+def test_a_reflog_append_between_the_check_and_the_deletion_keeps_the_entry(w: NR) -> None:
+    rec = merged_and_vanished(w)
+    head = w.g(["rev-parse", "HEAD"], w.solo)
+    other = w.g(["commit-tree", "-p", head, "-m", "elsewhere", "main^{tree}"], w.solo)
+    log = Path(rec["admin_dir"]) / "logs" / "HEAD"
+
+    def append() -> None:  # a commit the base does not contain, named by the entry's HEAD reflog
+        line = f"{head} {other} T <t@example.test> {int(time.time()) + 60} +0000\tcommit: x\n"
+        with log.open("a") as f:
+            f.write(line)
+
+    kept_by_the_recheck(w, rec, on_second_base_read(w, append))
+    assert other in log.read_text()
+
+
+def test_an_unknown_repo_id_with_a_null_remote_record_is_kept_unpushed(w: NR) -> None:
+    rec = w.made("--name", "one")
+    head = w.g(["rev-parse", "HEAD"], wt_of(rec))  # contained in main: still never deleted
+    w.update("UPDATE records SET repo = ? WHERE id = ?", "local/removed-from-config", rec["id"])
+    reports = vanish_and_settle(w, rec, runs=4)
+    got = kept(reports, rec)
+    assert got and got[0]["tip"] == head, reports
+    assert entry(rec) and state(w, rec) == "missing"
+    w.no_network()
+
+
+def test_a_missing_head_reflog_keeps_the_entry(w: NR) -> None:
+    rec = w.made("--name", "one")
+    head = w.g(["rev-parse", "HEAD"], wt_of(rec))  # merged: only the reflog stands in the way
+    (Path(rec["admin_dir"]) / "logs" / "HEAD").unlink()
+    got = kept(vanish_and_settle(w, rec), rec)
+    assert got and got[0]["tip"] == head and "reflog" in got[0]["message"], got
+    assert entry(rec) and state(w, rec) == "missing"
+    w.no_network()
+
+
+def test_an_unreadable_head_reflog_keeps_the_entry(w: NR) -> None:
+    rec = w.made("--name", "one")
+    (Path(rec["admin_dir"]) / "logs" / "HEAD").write_text("not a reflog line\n")
+    got = kept(vanish_and_settle(w, rec), rec)
+    assert got and "reflog" in got[0]["message"], got
+    assert entry(rec) and state(w, rec) == "missing"
+    w.no_network()
+
+
+def test_submodule_git_dirs_and_per_worktree_refs_keep_the_entry_in_local_mode(w: NR) -> None:
+    mod = w.made("--name", "mod")
+    (Path(mod["admin_dir"]) / "modules").mkdir()
+    refs = w.made("--name", "refs")
+    bisect = Path(refs["admin_dir"]) / "refs" / "bisect"
+    bisect.mkdir(parents=True)
+    (bisect / "bad").write_text(w.solo_sha + "\n")
+    for rec, text in ((mod, "submodule"), (refs, "per-worktree refs")):
+        got = kept(vanish_and_settle(w, rec), rec)
+        assert got and text in got[0]["message"], got
+        assert entry(rec) and state(w, rec) == "missing"
+    w.no_network()
+
+
+def test_local_mode_never_touches_the_mirror_or_the_network_in_reconcile(w: NR) -> None:
+    w.repo_cfg.update({"local_mode": True, "base": "main"})
+    w.git_runner = None
+    rec = w.wt("one")
+    work = w.commit("w1", wt_of(rec))
+    w.g(["merge", "-q", "--ff-only", work], w.clone)
+    w.repo_cfg["clone_url"] = "file:///nonexistent/unreachable.git"  # a fetch would fail, loudly
+    spy = NoNetwork()
+    w.git_runner = spy
+    before = sorted(
+        (p, p.stat().st_mtime_ns) for p in (w.mirrors / "mirrors").rglob("*")
+    )  # create built one
+    reports = vanish_and_settle(w, rec)
+    assert not entry(rec) and state(w, rec) == "gone"
+    assert "fetch_failed" not in [r["kind"] for r in reports]
+    assert sorted((p, p.stat().st_mtime_ns) for p in (w.mirrors / "mirrors").rglob("*")) == before
+    assert not {"fetch", "ls-remote", "clone"} & set(spy.subs())
+    w.no_network()
 
 
 # -- both modes, a remote now ------------------------------------------------------------------
