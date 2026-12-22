@@ -238,6 +238,8 @@ Bootstrap prepares a new worktree with the project's own commands. It runs as pa
 
 Worktree setup lets several worktrees of one project run side by side. A **declaration** names env variables that must differ per worktree (ports, database, container and volume names) and the project's own scripts that seed and tear down what they name. It is designed for a later 1.x release and only partly implemented: see the Status paragraph at the top for what is (the declaration is loaded and checked, values are reserved, env files are written, `pre-create` and `post-create` run, and `remove` runs the teardown and then releases the values or keeps them, as below; `release` and the reconcile report `reservation_held` exist); the `setup` member of the record objects is output (see [Output](#setup-output)).
 
+For a walk-through of adopting a project, see the [setup guide](setup-guide.md).
+
 **Nothing in this section applies to a repo that is not opted in: its `.worktree` file is never read and behavior is unchanged.** Setup applies only to worktrees that `create` made while the repo was opted in: never to throwaways, adopted records or worktrees made before. The threat model is accidents (above all a teardown that reaches the main checkout's data), not a branch or script that cheats on purpose.
 
 ### Declaration
