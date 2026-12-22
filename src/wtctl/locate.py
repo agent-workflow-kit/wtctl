@@ -205,6 +205,29 @@ def _lstat_at(fd: int, name: str) -> os.stat_result | None:
         raise NotAClone(f"cannot examine .git/{name}: {exc.strerror}") from exc
 
 
+def check_clone_gitdir(clone: str, *, allow_includes: bool = True) -> str:
+    """The ``.git`` directory of the clone path ``clone``, checked as a clone is checked
+    everywhere: a real directory (not a link or a file), opened without following links and
+    unchanged while examined, with no ``commondir`` or alternates. Raises :class:`NotAClone`."""
+    real = os.path.realpath(clone)
+    if "\n" in real or "\0" in real:
+        raise NotAClone("the clone path contains a newline")
+    gitdir = os.path.join(real, ".git")
+    before = _lstat_gitdir(gitdir)
+    try:
+        fd = open_dir_nofollow(gitdir)
+    except OSError as exc:
+        raise NotAClone(f"cannot open .git without following links: {exc.strerror}") from exc
+    try:
+        opened = os.fstat(fd)
+        if (opened.st_dev, opened.st_ino) != (before.st_dev, before.st_ino):
+            raise NotAClone("the clone changed while it was being examined")
+        _check_layout(fd, allow_includes=allow_includes)
+    finally:
+        os.close(fd)
+    return gitdir
+
+
 def _check_layout(fd: int, *, allow_includes: bool) -> None:
     """Refuse a ``.git`` that borrows state from elsewhere or can hang a config read.
 

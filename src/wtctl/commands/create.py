@@ -12,6 +12,7 @@ import dataclasses
 import os
 import sqlite3
 import stat
+from collections.abc import Callable
 from typing import Any
 
 from .. import (
@@ -22,6 +23,7 @@ from .. import (
     hooks,
     naming,
     repobaseline,
+    setupload,
     unwind,
     worktrees,
 )
@@ -277,9 +279,12 @@ class Creator:
         self._driver_config_check(plan, early=True)
         record_fields = self._record_fields(plan, root)
         if self.dry:
+            self._load_setup(plan, lease)
             return self._result_dry(record_fields, plan)
         # 11. pre-create hooks: nothing outside the mirror has been written yet
         decision_ids = self._pre_create(plan)
+        # after step 11: the declaration of an opted-in repo (Create with setup)
+        self._load_setup(plan, lease)
         self._prepare_root(write=True)
         # 12. the record and its lease, in one transaction
         try:
@@ -837,6 +842,41 @@ class Creator:
         self.warnings += out.warnings
         return list(out.decision_ids)
 
+    # -- the setup declaration (after step 11) -----------------------------------------------
+
+    def _load_setup(self, plan: Plan, lease: Lease) -> None:
+        """Load and check the declaration of an opted-in repo from the commit the worktree is
+        created from. A repo that is not opted in is not looked at: no git command runs and its
+        ``.worktree`` is never read. A failure is ``create_failed`` (``details.cause``
+        ``setup_declaration`` or ``env_file``) before any record, reservation or directory.
+        A base commit the clone lacks is transferred first (not under ``--dry-run``, which
+        warns that the declaration was not checked)."""
+        self.setup: setupload.LoadedSetup | None = None
+        settings = self.settings
+        if not settings.setup_opted_in or plan.start is None:
+            return
+        common = self.res.common_dir
+        if not clone_has_commit(self.git, common, plan.start):
+            if self.dry:
+                self.warnings.append(
+                    "the setup declaration was not checked: the commit is not in the clone yet"
+                )
+                return
+            self._transfer(lease, plan.start)
+        try:
+            self.setup = setupload.load_setup(
+                self.git,
+                common,
+                plan.start,
+                settings,
+                token_envs=self.config.token_envs,
+                lease_wait_s=self.config.lease_wait_s,
+            )
+        except setupload.SetupError as exc:
+            raise setupload.create_failed(exc) from None
+        # TODO(#128): read the main checkout's env files, reserve values (step 12)
+        # TODO(#129): write the env files (step 13a); TODO(#130): pre-create and post-create
+
     # -- the record (step 12) ----------------------------------------------------------------
 
     def _record_fields(self, plan: Plan, root: str) -> dict[str, Any]:
@@ -1204,16 +1244,57 @@ class Creator:
         compare-and-swap) and the record is deleted, the id burned. If a guard refuses or a
         deletion stops, the record becomes ``partial`` (the existing finishing path) instead of
         staying ``creating``."""
+        shown = unwind.positions(baseline.items)
+        total = sum(1 for i in baseline.items if i.detail)
+        return self._unwind_added(
+            record,
+            rlease,
+            what="the repo-config baseline could not be computed in full",
+            details={"cause": "baseline_incomplete", "positions": shown},
+            message=lambda text: unwind.incomplete_message(text, shown, total=total),
+            step="the baseline step",
+        )
+
+    def _check_setup_start(self, record: Record, plan: Plan, rlease: Lease) -> None:
+        """A declaration was read from ``plan.start``. A new branch starts there by construction;
+        an existing or tracked branch could have moved between the read and ``worktree add``, and
+        the worktree would then hold a commit whose declaration nobody checked. If HEAD is not the
+        commit that was read, the create fails (``setup_declaration``) and unwinds."""
+        if self.setup is None or plan.action not in ("existing", "track"):
+            return
+        current = self.state.get_record(record["id"])
+        assert current is not None
+        if current["head_at_create"] == plan.start:
+            return
+        raise self._unwind_added(
+            record,
+            rlease,
+            what="the branch moved after its setup declaration was read: the worktree does not "
+            "start at the commit that was checked",
+            details={"cause": setupload.CAUSE_DECLARATION},
+            message=lambda text: text,
+            step="the setup check",
+        )
+
+    def _unwind_added(
+        self,
+        record: Record,
+        rlease: Lease,
+        *,
+        what: str,
+        details: dict[str, Any],
+        message: Callable[[str], str],
+        step: str,
+    ) -> WtctlError:
+        """Remove what this create made after ``worktree add`` (see ``_unwind_baseline``) and
+        return the ``create_failed`` error; ``message`` shapes the prefix text."""
         if rlease.lost:
             raise WtctlError(
                 "busy",
-                f"the lease on {record['id']} was lost before the baseline step; nothing unwound",
+                f"the lease on {record['id']} was lost before {step}; nothing unwound",
             )
         current = self.state.get_record(record["id"])
         assert current is not None
-        shown = unwind.positions(baseline.items)
-        total = sum(1 for i in baseline.items if i.detail)
-        what = "the repo-config baseline could not be computed in full"
         out = unwind.unwind_worktree(
             self.ctx,
             self.git,
@@ -1222,11 +1303,7 @@ class Creator:
             branch_sha=self._created[0] if self._created else None,
             written=self._written,
         )
-        details: dict[str, Any] = {
-            "cause": "baseline_incomplete",
-            "positions": shown,
-            "unwound": out.done,
-        }
+        details = {**details, "unwound": out.done}
         notes = list(out.notes)
         if out.done:
             try:
@@ -1234,9 +1311,7 @@ class Creator:
                     notes.append(f"record {record['id']} was not `creating` any more")
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"record {record['id']} was left `creating` ({exc})")
-            msg = unwind.incomplete_message(
-                f"{what}; the worktree and what this create made were removed", shown, total=total
-            )
+            msg = message(f"{what}; the worktree and what this create made were removed")
         else:
             left = out.remaining[:1] or [self.path]
             last = f"{what}; could not remove {left[0]} ({out.reason})"
@@ -1261,9 +1336,7 @@ class Creator:
                     " (a human may need `--force` if its content check reports changes "
                     "this unwind caused)"
                 )
-            msg = unwind.incomplete_message(
-                f"{what}; {kept} and {settled}; {finish}", shown, total=total
-            )
+            msg = message(f"{what}; {kept} and {settled}; {finish}")
         err = WtctlError("create_failed", msg, details=details)
         self._annotate(err, notes)
         return err
@@ -1273,6 +1346,7 @@ class Creator:
         run_the_steps = bool(
             self.settings.bootstrap.steps and self.settings.bootstrap.auto and not o.no_bootstrap
         )
+        self._check_setup_start(record, plan, rlease)
         outcome: bootstrapper.Outcome | None = None
         if o.copy_env or run_the_steps:
             outcome = self._bootstrap(record, plan, rlease, run_the_steps)
