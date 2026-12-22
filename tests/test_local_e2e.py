@@ -188,7 +188,7 @@ def test_stacked_base_is_refused_once_the_parent_branch_is_gone(w: E2E) -> None:
     err = w.refused(20, "remove", rec["id"], "--yes")
     assert err["reason"] == "unpushed"
     assert failed_checks(err)["unpushed_head"]["details"] == [
-        {"sha": "HEAD", "detail": "base_unavailable", "base": "refs/heads/parent",
+        {"sha": sha, "detail": "base_unavailable", "base": "refs/heads/parent",
          "base_problem": "missing"}
     ]  # fmt: skip
     assert w.git("rev-parse", "main") == sha and Path(rec["path"]).is_dir()
@@ -210,3 +210,46 @@ def test_abandoned_commit_is_refused_and_a_tag_clears_it(w: E2E) -> None:
     out = w.ok("remove", rec["id"], "--yes", schema="wtctl/cli/remove.json")
     assert out["record"]["state"] == "removed" and not wt.exists()
     assert w.git("rev-parse", "keep-lost") == lost
+
+
+# -- reconcile and adopt -----------------------------------------------------------------------
+
+
+def test_reconcile_judges_a_vanished_worktree_by_containment_in_the_local_base(w: E2E) -> None:
+    w.top["reconcile"] = {"missing_grace": "1s"}
+    merged = w.made("--name", "merged")
+    unmerged = w.made("--name", "unmerged")
+    w.commit("m", Path(merged["path"]))
+    w.git("merge", "-q", "--ff-only", "wt/merged")
+    w.commit("u", Path(unmerged["path"]))  # never merged
+    for rec in (merged, unmerged):
+        subprocess.run(["rm", "-rf", rec["path"]], check=True, timeout=30)
+
+    w.ok("reconcile", schema="wtctl/cli/reconcile.json")  # first sighting: records go missing
+    time.sleep(1.2)  # past the 1s grace period
+    data = w.ok("reconcile", schema="wtctl/cli/reconcile.json")
+
+    kinds = {(r["kind"], r.get("id")) for r in data["reports"]}
+    assert ("kept_unpushed", unmerged["id"]) in kinds, data
+    assert ("kept_unpushed", merged["id"]) not in kinds, data
+    admin = sorted(p.name for p in (w.clone / ".git" / "worktrees").iterdir())
+    assert admin == [Path(unmerged["path"]).name]  # only the unmerged entry survives
+    assert w.git("rev-parse", "--verify", "wt/unmerged")  # reconcile deletes no branch
+
+
+def test_adopt_a_hand_made_worktree_without_a_remote(w: E2E) -> None:
+    manual = w.tmp / "manual"
+    w.git("worktree", "add", "-q", "-b", "manual", str(manual))
+    out = w.ok("adopt", str(manual), schema="wtctl/cli/adopt.json")
+    rec = out["record"]
+    assert rec["repo"] == REPO and rec["owned"] is False and rec["base"] is None
+
+    # removing an adopted worktree is human-only: a hook is told so, and nothing is deleted
+    assert w.refused(13, "remove", rec["id"], "--yes")["code"] == "confirmation_required"
+    assert manual.is_dir()
+
+    human = ("--actor", "human:tester")
+    code, data = w.wtctl("remove", rec["id"], "--yes", actor=human)
+    assert code == 0, data  # the configured base contains it (it points at main)
+    assert data["record"]["state"] == "removed" and not manual.exists()
+    assert w.git("rev-parse", "--verify", "manual")  # not created by wtctl: the branch stays
