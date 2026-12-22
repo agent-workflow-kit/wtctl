@@ -577,7 +577,9 @@ class Remover:
             d
             for d in sub_dirty
             if json.dumps(d, sort_keys=True)
-            not in (self.step6_full["nested_repos"] if self.local_mode else self.step6["nested_repos"])
+            not in (
+                self.step6_full["nested_repos"] if self.local_mode else self.step6["nested_repos"]
+            )
         ]
         if added:
             new = True
@@ -1105,7 +1107,9 @@ class Remover:
                     **self.audit_common,
                 )
             except audit.JournalIOError as exc:
-                self.warnings.append(f"branch_delete: audit record not written: {_escape(exc.message)}")
+                self.warnings.append(
+                    f"branch_delete: audit record not written: {_escape(exc.message)}"
+                )
                 prepared.branch = None
         return True
 

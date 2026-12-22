@@ -110,7 +110,9 @@ class Containment:
         return self.base.problem is None and self.base.tip is not None
 
     def _run(self, args: list[str], stdin: bytes | None = None) -> Any:
-        return self.git.run(args, git_dir=self.common, cwd=self.common, stdin=stdin, timeout=TIMEOUT)
+        return self.git.run(
+            args, git_dir=self.common, cwd=self.common, stdin=stdin, timeout=TIMEOUT
+        )
 
     def contains(self, commit: str) -> Pushed:
         """``Pushed(True)`` when ``commit`` is the base tip or an ancestor of it, verified."""
@@ -126,7 +128,11 @@ class Containment:
         if not SHA.fullmatch(commit):
             return Pushed(False, "invalid_sha")
         if commit == tip:
-            return Pushed(True) if self._verified(commit, tip) else Pushed(False, "ancestry_unverified")
+            return (
+                Pushed(True)
+                if self._verified(commit, tip)
+                else Pushed(False, "ancestry_unverified")
+            )
         anc = self._run(["merge-base", "--is-ancestor", commit, tip])
         if anc.timed_out or anc.returncode not in (0, 1):
             return Pushed(False, "ancestry_unverified")  # an object is missing, or git failed

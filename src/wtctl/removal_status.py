@@ -528,7 +528,9 @@ def require_removal_supported(config: Any, record: dict[str, Any]) -> None:
         )
 
 
-def require_merged_head_allowed(config: Any, record: dict[str, Any], merged_head: str | None) -> None:
+def require_merged_head_allowed(
+    config: Any, record: dict[str, Any], merged_head: str | None
+) -> None:
     """``--merged-head`` exits 2 in local mode: only containment permits removal or branch
     deletion (Local mode, Removal in local mode)."""
     if merged_head is not None and config.repo(record["repo"]).local_mode:

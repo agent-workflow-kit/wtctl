@@ -335,6 +335,8 @@ def info_attributes_hide_changes(inp: Inputs) -> bool:
 
 
 def tracked_untracked_ignored(inp: Inputs) -> dict[str, dict[str, Any]]:
+    # TODO(#121): in local mode (``inp.local``) ignored files are not dirt: ``ignored`` passes and
+    # they are listed in ``ignored_deletions``; until then they refuse as with local mode off.
     created = Created.load(inp.state, inp.record["id"])
     disposable = Disposable(inp.disposable)
     tracked: list[dict[str, Any]] = []

@@ -15,12 +15,10 @@ from typing import Any
 
 import pytest
 
-from tests.createlib import REPO
 from tests.createlib import Spy as _Spy
 from tests.schemacheck import validate
-from tests.test_no_remote import LOCAL, NR
+from tests.test_no_remote import NR, NoNetwork
 from tests.vectorlib import GIT, PLAIN_ENV_BASE
-from wtctl.gateway import GitResult
 
 
 @pytest.fixture
@@ -77,10 +75,11 @@ def status(w: NR, rid: str, *argv: str) -> dict[str, Any]:
     return r.json()
 
 
-def hook_git(w: NR, *argv: str, name: str = "hook.sh") -> None:
-    """A ``pre-remove`` hook that runs real git (it fires between steps 6 and 9)."""
+def hook_git(w: NR, *commands: list[str], name: str = "hook.sh") -> None:
+    """A ``pre-remove`` hook that runs real git commands (it fires between steps 6 and 9)."""
     script = w.tmp / name
-    script.write_text(f"#!/bin/sh\nexec {GIT} {' '.join(argv)}\n")
+    lines = [f"{GIT} {' '.join(argv)} || exit 1" for argv in commands]
+    script.write_text("#!/bin/sh\n" + "\n".join(lines) + "\n")
     script.chmod(0o755)
     w.top["hooks"] = {"pre-remove": [{"cmd": str(script)}]}
 
@@ -146,9 +145,7 @@ def test_unmerged_commits_refuse_and_nothing_is_removed_without_a_tty(w: NR) -> 
     work = w.commit("w1", wt_of(rec))
     r = w.run("remove", rec["id"])  # no --yes, no TTY, no human: the refusal comes first
     err = refused(w, r)
-    assert details(err, "unpushed_head") == [
-        {"sha": work, "detail": "not_reachable"}
-    ]
+    assert details(err, "unpushed_head") == [{"sha": work, "detail": "not_reachable"}]
     assert "not contained in the local base" in err["message"]
     assert intact(w, rec) and has_branch(w, rec)
     w.no_network()
@@ -217,7 +214,15 @@ def test_status_of_a_worktree_without_a_remote(w: NR) -> None:
 def with_remote(w: NR, name: str = "one") -> dict[str, Any]:
     """A worktree of ``REPO`` (it has a remote) in local mode."""
     w.repo_cfg.update({"local_mode": True, "base": "main"})
-    return w.wt(name)
+    w.git_runner = None  # create refreshes the mirror: network git is allowed there
+    rec = w.wt(name)
+    w.git_runner = NoNetwork()  # removal and status never use the network
+    return rec
+
+
+def used_the_mirror(w: NR) -> bool:
+    assert isinstance(w.git_runner, NoNetwork)
+    return any("/mirrors/" in a for _, argv in w.git_runner.calls for a in argv)
 
 
 def test_pushed_but_unmerged_refuses_in_local_mode(w: NR) -> None:
@@ -239,23 +244,23 @@ def test_pushed_and_merged_locally_works_offline(w: NR, tmp_path: Path) -> None:
     assert r.code == 0, (r.out, r.err)
     assert r.json()["checks"]["fetch"]["status"] == "skipped"
     assert not has_branch(w, rec, w.clone)
-    assert not list(w.mirrors.rglob("*.git"))  # no mirror was built or refreshed
+    assert not used_the_mirror(w)  # no mirror was created, refreshed or read
 
 
 def test_local_mode_never_refreshes_the_mirror_in_status_and_remove(w: NR) -> None:
     rec = with_remote(w)
     status(w, rec["id"])
     w.run("remove", rec["id"], "--dry-run")
-    assert not list(w.mirrors.rglob("*.git"))
+    assert not used_the_mirror(w)
     assert "fetch" not in w.git_runner.subs()
     assert "ls-remote" not in w.git_runner.subs()
 
 
 def test_local_mode_off_is_unchanged_pushed_but_unmerged_is_removable(w: NR) -> None:
+    w.git_runner = None  # the pushed test needs the mirror: network git is allowed here
     rec = w.wt("one")  # REPO without local_mode
     w.commit("w1", wt_of(rec))
     w.g(["push", "-q", str(w.remote), f"HEAD:refs/heads/{rec['branch']}"], wt_of(rec))
-    w.git_runner = None  # the pushed test needs the mirror: network git is allowed here
     r = remove(w, rec["id"])
     assert r.code == 0, (r.out, r.err)
 
@@ -332,22 +337,33 @@ def test_a_deleted_base_refuses_and_a_forced_removal_keeps_the_branch(w: NR) -> 
     assert not wt_of(rec).exists()
 
 
-def test_base_problems_unset_same_branch_and_symbolic(w: NR) -> None:
+def test_base_problems_same_branch_and_symbolic(w: NR) -> None:
     rec = w.made("--name", "one")
     head = w.g(["rev-parse", "HEAD"], wt_of(rec))
-    w.solo_cfg.pop("base")  # the config has none either: both are unset
-    set_base(w, rec["id"], None)
+    upper = "refs/heads/" + rec["branch"].upper()
+    set_base(w, rec["id"], upper)  # case-folded: the same branch
     err = refused(w, remove(w, rec["id"]))
-    base_unavailable(err, "unset", None, head)
-    w.solo_cfg["base"] = "main"
-    set_base(w, rec["id"], "refs/heads/" + rec["branch"].upper())  # case-folded: the same branch
-    err = refused(w, remove(w, rec["id"]))
-    base_unavailable(err, "same_branch", "refs/heads/" + rec["branch"].upper(), head)
+    base_unavailable(err, "same_branch", upper, head)
     set_base(w, rec["id"], "refs/heads/alias")
     w.g(["symbolic-ref", "refs/heads/alias", "refs/heads/main"], w.solo)
     err = refused(w, remove(w, rec["id"]))
     base_unavailable(err, "symbolic", "refs/heads/alias", head)
     assert intact(w, rec) and has_branch(w, rec)
+
+
+def test_a_base_with_neither_a_record_nor_a_config_is_unset(w: NR) -> None:
+    w.repo_cfg.update({"local_mode": True})  # a remote, no `base`: the default branch is used
+    w.git_runner = None
+    rec = w.wt("one")
+    assert rec["base"] == "refs/heads/main"
+    w.git_runner = NoNetwork()
+    head = w.g(["rev-parse", "HEAD"], wt_of(rec))
+    set_base(w, rec["id"], None)  # an `existing` branch records none
+    err = refused(w, remove(w, rec["id"]))
+    base_unavailable(err, "unset", None, head)
+    assert intact(w, rec)
+    w.repo_cfg["base"] = "main"  # setting the base in the config is the way out
+    assert remove(w, rec["id"]).code == 0
 
 
 def test_a_recorded_base_that_is_gone_is_not_replaced_by_the_configured_one(w: NR) -> None:
@@ -368,7 +384,8 @@ def test_the_base_name_is_compared_byte_for_byte(w: NR) -> None:
 def test_a_base_that_points_at_a_tag_object_is_missing(w: NR) -> None:
     rec = w.made("--name", "one")
     w.g(["tag", "-a", "-m", "t", "tagged", "main"], w.solo)
-    w.g(["update-ref", "refs/heads/tagged", w.g(["rev-parse", "tagged"], w.solo)], w.solo)
+    tag_obj = w.g(["rev-parse", "tagged"], w.solo)
+    (w.solo / ".git" / "refs" / "heads" / "tagged").write_text(tag_obj + "\n")  # git refuses it
     set_base(w, rec["id"], "refs/heads/tagged")
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_head")[0]["base_problem"] == "missing"
@@ -431,7 +448,7 @@ def test_an_unmerged_side_branch_refuses(w: NR) -> None:
     rec = w.made("--name", "one")
     tree = wt_of(rec)
     w.g(["checkout", "-q", "-b", "side"], tree)
-    side = w.commit("s1", tree)
+    side = w.commit("sd", tree)
     w.g(["checkout", "-q", rec["branch"]], tree)
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_branches") == [
@@ -544,9 +561,10 @@ def test_a_per_worktree_ref_that_keeps_a_commit_is_checked(w: NR) -> None:
     w.g(["reflog", "expire", "--expire=now", "--all"], w.solo)  # the branch reflog forgot it
     # the HEAD reflog is gone too: it is the other, fail-safe, way to refuse
     err = refused(w, remove(w, rec["id"]))
-    assert any(d["detail"] in ("reflog_unavailable", "not_reachable") for d in details(
-        err, "unpushed_branches"
-    ))
+    assert any(
+        d["detail"] in ("reflog_unavailable", "not_reachable")
+        for d in details(err, "unpushed_branches")
+    )
 
 
 # -- nested repositories and submodules ------------------------------------------------------------
@@ -561,6 +579,8 @@ def test_a_submodule_in_a_worktree_without_a_remote_refuses(w: NR, tmp_path: Pat
     tree = wt_of(rec)
     w.g(["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(sub), "mod"], tree)
     w.g(["commit", "-q", "-m", "add submodule"], tree)
+    # a new submodule git dir is a repo-config baseline change: a human accepts it
+    assert w.run("baseline", "accept", rec["id"], "--yes", human=True).code == 0
     merge(w, rec)  # the superproject is contained; the submodule's commits cannot be vouched for
     err = refused(w, remove(w, rec["id"]), "dirty")
     assert any(d["detail"] == "submodule" for d in details(err, "nested_repos"))
@@ -591,7 +611,7 @@ def test_a_base_reset_between_the_checks_and_the_deletion_refuses(w: NR) -> None
     w.commit("w1", wt_of(rec))
     before = w.g(["rev-parse", "main"], w.solo)
     merge(w, rec)
-    hook_git(w, "-C", str(w.solo), "update-ref", "refs/heads/main", before)  # step 8
+    hook_git(w, ["-C", str(w.solo), "update-ref", "refs/heads/main", before])  # step 8
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_head")[0]["detail"] == "not_reachable"
     assert intact(w, rec) and has_branch(w, rec)
@@ -603,7 +623,7 @@ def test_a_base_reset_also_refuses_under_force(w: NR) -> None:
     w.commit("w1", wt_of(rec))
     before = w.g(["rev-parse", "main"], w.solo)
     merge(w, rec)
-    hook_git(w, "-C", str(w.solo), "update-ref", "refs/heads/main", before)
+    hook_git(w, ["-C", str(w.solo), "update-ref", "refs/heads/main", before])
     err = refused(w, remove(w, rec["id"], "--force", human=True))
     assert details(err, "unpushed_head")[0]["detail"] == "not_reachable"
     assert intact(w, rec)
@@ -613,8 +633,8 @@ def test_a_base_deleted_between_the_checks_and_the_deletion_refuses(w: NR) -> No
     w.g(["branch", "stack", "main"], w.solo)
     rec = w.made("--name", "child", "--base", "stack")
     w.commit("w1", wt_of(rec))
-    w.g(["merge", "-q", "--ff-only", rec["branch"]], w.solo)
-    hook_git(w, "-C", str(w.solo), "branch", "-D", "stack")
+    w.g(["update-ref", "refs/heads/stack", rec["branch"]], w.solo)  # the parent took the work
+    hook_git(w, ["-C", str(w.solo), "branch", "-D", "stack"])
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_head")[0]["detail"] == "base_unavailable"
     assert intact(w, rec)
@@ -624,10 +644,12 @@ def test_a_base_made_symbolic_between_the_checks_and_the_deletion_refuses(w: NR)
     w.g(["branch", "stack", "main"], w.solo)
     rec = w.made("--name", "child", "--base", "stack")
     w.commit("w1", wt_of(rec))
-    w.g(["merge", "-q", "--ff-only", rec["branch"]], w.solo)
-    hook_git(w, "-C", str(w.solo), "symbolic-ref", "refs/heads/stack", "refs/heads/main",
-             name="sym.sh")  # fmt: skip
-    # `branch -D` first so the symbolic ref can be made
+    w.g(["update-ref", "refs/heads/stack", rec["branch"]], w.solo)
+    hook_git(
+        w,
+        ["-C", str(w.solo), "branch", "-D", "stack"],  # a symbolic ref can only replace it
+        ["-C", str(w.solo), "symbolic-ref", "refs/heads/stack", "refs/heads/main"],
+    )
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_head")[0]["detail"] == "base_unavailable"
     assert intact(w, rec)
@@ -751,7 +773,7 @@ def test_a_branch_that_became_symbolic_is_kept_and_its_target_survives(w: NR) ->
     assert w.g(["symbolic-ref", f"refs/heads/{rec2['branch']}"], w.solo) == "refs/heads/plain"
 
 
-# -- the other gates are unchanged ------------------------------------------------------------------
+# -- the other gates are unchanged ---------------------------------------------------------
 
 
 def test_untracked_and_tracked_changes_still_refuse(w: NR) -> None:
@@ -772,18 +794,24 @@ def test_a_record_without_a_remote_whose_repo_has_one_now_is_still_refused(w: NR
 
 
 def test_a_record_with_a_remote_whose_repo_became_remote_null_uses_containment(w: NR) -> None:
-    rec = with_remote(w)
+    """The repo had a remote when the worktree was made and is ``remote: null`` now: the recorded
+    URL and the pushed test no longer apply, containment does, and no mirror is touched."""
+    w.solo_cfg.update({"remote": "origin", "clone": str(w.clone), "clone_url": str(w.remote)})
+    w.git_runner = None
+    rec = w.made("--name", "one")
+    assert rec["remote"] == "origin"
     work = w.commit("w1", wt_of(rec))
-    # the repo entry is replaced by one without a remote that names the same clone
-    w.repo_cfg.clear()
-    w.repo_cfg.update({"remote": None, "local_mode": True, "base": "main", "clone": str(w.clone)})
-    w.solo_cfg["clone"] = str(w.solo)
-    r = w.run("status", rec["id"])
-    if r.code == 0:  # the repo id is REPO: it is `remote: null` only under a local/ id
-        raise AssertionError("unexpected")  # pragma: no cover
-    assert r.code in (2, 12), (r.out, r.err)
-    assert work  # the record is untouched
-    assert intact(w, rec)
+    w.g(["push", "-q", str(w.remote), f"HEAD:refs/heads/{rec['branch']}"], wt_of(rec))
+    w.solo_cfg.update({"remote": None, "clone": str(w.clone)})
+    w.solo_cfg.pop("clone_url")
+    w.git_runner = NoNetwork()
+    data = status(w, rec["id"])  # pushed, but not in the local base
+    assert data["would_remove"] is False
+    assert data["checks"]["unpushed_head"]["details"] == [{"sha": work, "detail": "not_reachable"}]
+    assert data["checks"]["fetch"]["status"] == "skipped"
+    w.g(["merge", "-q", "--no-edit", rec["branch"]], w.clone)
+    assert remove(w, rec["id"]).code == 0
+    assert not used_the_mirror(w)
 
 
 # -- the wait --------------------------------------------------------------------------------------
@@ -802,12 +830,17 @@ def test_the_second_wait_checks_containment_again(w: NR) -> None:
     scanner = Busy(lambda: hook_ran.exists() and not clock.slept)
     scanner.path = wt_of(rec).as_posix()
     w.scanner = scanner
-    clock.on_sleep = lambda: w.g(["update-ref", "refs/heads/main", before], w.solo)
-    from wtctl.gateway import Gateway
-    from wtctl.cli import main as cli_main
-    from wtctl.context import Runtime
+
+    def reset() -> None:
+        w.g(["update-ref", "refs/heads/main", before], w.solo)
+
+    clock.on_sleep = reset
     import contextlib
     import io
+
+    from wtctl.cli import main as cli_main
+    from wtctl.context import Runtime
+    from wtctl.gateway import Gateway
 
     out, err = io.StringIO(), io.StringIO()
     rt = Runtime(
@@ -829,8 +862,9 @@ def test_the_second_wait_checks_containment_again(w: NR) -> None:
 # -- unplaced records ------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("base_gone", [True, False])
 def test_an_unplaced_record_deletes_its_branch_only_when_the_base_contains_it(
-    tmp_path: Path, private_home: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, private_home: Path, monkeypatch: pytest.MonkeyPatch, base_gone: bool
 ) -> None:
     from tests.test_create_unplaced import covered, db_set, made
     from tests.throwlib import TW
@@ -840,12 +874,11 @@ def test_an_unplaced_record_deletes_its_branch_only_when_the_base_contains_it(
     made(t, monkeypatch)
     [rec] = t.records()
     assert rec["base"] == "refs/heads/main"
+    ref = "refs/heads/" + rec["branch"]
     covered(monkeypatch)
-    # the base is gone: nothing is contained, so the branch is kept
-    db_set(t, rec["id"], base="refs/heads/gone")
+    if base_gone:  # nothing is contained: the branch is kept
+        db_set(t, rec["id"], base="refs/heads/gone")
     r = t.run("remove", rec["id"], "--yes", human=True)
-    assert r.json()["error"]["code"] == "partial", (r.out, r.err)
-    assert rec["branch"] in t.refs().get("refs/heads/" + rec["branch"], "") or (
-        "refs/heads/" + rec["branch"] in t.refs()
-    )
+    assert r.json()["error"]["code"] == "partial", (r.out, r.err)  # the directory is left
     assert t.admin_entries() == []
+    assert (ref in t.refs()) is base_gone
