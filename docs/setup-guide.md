@@ -50,7 +50,7 @@ DB_NAME=app
 
 Choose the generated range **outside** the main checkout's values (here 3100 to 3999), because wtctl never issues the main checkout's own value. Then make the code take everything from these names, and derive the rest:
 
-- A connection string such as `postgres://localhost:5432/app` stays in the file only if you drop the database name from it: build the URL in code (or in your script) from `DB_NAME` and `PORT`. Otherwise `wtctl validate` and `create` warn, and that line keeps the main checkout's name in every worktree:
+- A connection string such as `postgres://localhost:5432/app` stays in the file only if you drop the database name from it: build the URL in code (or in your script) from `DB_NAME` and `PORT`. Otherwise `wtctl validate` and `create` warn, and that line keeps the main checkout's name in every worktree. `validate` prints the warning with a `warning: <key>:` prefix, as below; `create` and `create --dry-run` print the bare `setup_value_embedded: ...` line:
 
   ```text
   warning: repos.local/proj.setup.DB_NAME: setup_value_embedded: a line of .env.local other than the assignment of DB_NAME contains its main checkout value; that line keeps it in every worktree
@@ -88,6 +88,7 @@ A repository cannot enable setup for itself. You opt the repo in, in your own co
 ```yaml
 repos:
   github.com/example/app:
+    clone: <path to the main checkout>
     setup: {enabled: true}
 ```
 
@@ -99,17 +100,17 @@ Check it without creating anything:
 wtctl validate
 ```
 
-`validate` reads the declaration and the env files from the main checkout's `HEAD` and working files, runs no script, and exits 2 (`config_invalid`) if either is invalid. Setup applies only to worktrees that `create` makes while the repo is opted in, not to older worktrees, throwaways or adopted ones.
+`validate` checks every opted-in repo in your config (not the current directory) that has a `clone`. It reads the declaration and the env files from the main checkout's `HEAD` and working files, runs no script, and exits 2 (`config_invalid`) if either is invalid. An opted-in repo without `clone` is not checked: `validate` prints a `setup_not_checked` warning and still exits 0, so a clean exit then proves nothing. Setup applies only to worktrees that `create` makes while the repo is opted in, not to older worktrees, throwaways or adopted ones.
 
 ## 4. Write the scripts
 
-wtctl hands each script a clean environment: the caller's, minus every name the main checkout's env files assign, plus the reserved values under their variable names, plus `WTCTL_EVENT`, `WTCTL_ID`, `WTCTL_REPO`, `WTCTL_PATH` (the worktree) and `WTCTL_MAIN_CHECKOUT`. So a shell that has the main checkout's `.env` loaded does not leak its `DATABASE_URL` into the script. The contract:
+wtctl hands each script a clean environment: the caller's, minus every name the main checkout's env files assign, minus the `GIT_*` variables and every `hosts.*.token_env` variable, with relative `PATH` entries dropped, plus the reserved values under their variable names, plus `WTCTL_EVENT`, `WTCTL_ID`, `WTCTL_REPO`, `WTCTL_PATH` (the worktree) and `WTCTL_MAIN_CHECKOUT`. So a shell that has the main checkout's `.env` loaded does not leak its `DATABASE_URL` into the script. The contract:
 
 1. **Take per-worktree values from the reserved variables** and derive anything else (a URL, a container name) from them. Never read an env file of the main checkout, and never load any env file in a way that overrides the environment (for example `set -a; . .env.local`, which replaces the reserved value with the file's).
 2. **Be safe to run twice.** Teardown can run again after a refusal, a failure or a partial removal. Use `mkdir -p`, a check before `createdb`, `dropdb --if-exists`, `rm -f`.
 3. **Be self-contained when run from the private directory.** `pre-create` and `post-remove` run in an empty temporary directory that holds only the one script file: no sibling files, no relative arguments. `post-create` runs in the worktree. `pre-remove` runs in the worktree when it is usable, and in the private directory (from a saved copy) when it is not, so write it to work in both.
 4. **Never edit the listed env files.** wtctl owns those lines and checks them again at removal.
-5. **`pre-remove` must not change tracked files or create files that are not git-ignored.** The removal checks run again after it; whatever it adds that is neither disposable nor ignored refuses the removal.
+5. **`pre-remove` must not change tracked files.** It creates no file that is not ignored, and no ignored file that is neither disposable nor created by bootstrap or post-create. The removal checks run again after it, and such a file refuses the removal.
 
 Any non-zero exit, a timeout or a failure to start is a failure. Output is captured (last 64 KiB in a log, last 4096 bytes in the record) with the reserved values masked.
 
@@ -133,6 +134,8 @@ set -eu
 rm -f ".data/$DB_NAME.db"
 echo "dropped $DB_NAME"
 ```
+
+A real teardown would run `dropdb --if-exists "$DB_NAME"` instead; the `.data/` file is the stand-in.
 
 Both are executable (`chmod +x`), committed, and `.gitignore` lists `.env.local` and `.data/`. Ignored output of `post-create` (installed dependencies, `.data/`) counts as bootstrap-created, so it does not block removal.
 
@@ -176,7 +179,7 @@ A worktree left by a failed setup cannot be repaired in place: `wtctl remove <id
 
 ## 6. When removal is refused
 
-Before `pre-remove` runs, wtctl checks that the worktree still matches its reservation. A failed check is a refusal with `reason: teardown` (exit 20) and **no script runs**. For instance, after someone sets `PORT=3000` by hand in the worktree's `.env.local`:
+Before `pre-remove` runs, wtctl checks that the worktree still matches its reservation. A failed check is a refusal with `reason: teardown` (exit 20) and, for every cause except `script_failed`, **no script runs**. For instance, after someone sets `PORT=3000` by hand in the worktree's `.env.local`:
 
 ```text
 $ wtctl remove <path> --yes
@@ -218,7 +221,7 @@ $ wtctl release wt-rllz25ma --actor human:<user>
 released the reserved values of wt-rllz25ma (DB_NAME, PORT)
 ```
 
-It takes the full record id, not a prefix or path (exit 2). A live record exits 20 (`record_live`: remove or forget it first). An id with no reservation, such as one already released, exits 10. `--json` prints `{"id", "released", "dry_run"}`.
+It takes the full record id, not a prefix or path. A live record exits 20 (`record_live`: remove or forget it first). A well-formed full id (`wt-` plus 8 characters of `a-z2-7`) with no reservation, such as one already released, exits 10; a prefix, a path or a malformed id exits 2. `--json` prints `{"id", "released", "dry_run"}`.
 
 ## Checklist
 
