@@ -20,6 +20,7 @@ from .. import (
     bootstrapper,
     fsafe,
     gateway,
+    here,
     hooks,
     naming,
     repobaseline,
@@ -95,6 +96,7 @@ class Options:
     copy_env: bool
     override_escalation: bool
     sparse: list[str]  # normalized cone directories; empty: a full checkout
+    standing_in: here.Found | None = None  # --here: the clone the caller stands in
 
 
 def _no_option_like(value: str, what: str) -> None:
@@ -105,6 +107,11 @@ def _no_option_like(value: str, what: str) -> None:
 def parse_options(ctx: Context) -> Options:
     """Stage 1 of the check order that needs no git (exit 2)."""
     a = ctx.args
+    if a.here:
+        if a.repo is not None:
+            raise UsageError("--here and --repo are mutually exclusive")
+    elif a.repo is None:
+        raise UsageError("create needs --repo <repo-id> or --here")
     if a.source is not None or a.depth is not None:
         raise UsageError("--source and --depth are only for --throwaway")
     if a.name is not None and not NAME_RE.fullmatch(a.name):
@@ -126,7 +133,7 @@ def parse_options(ctx: Context) -> Options:
         if name not in CREATE_HOOKS:
             raise UsageError(f"--hook {name}: create fires only {', '.join(CREATE_HOOKS)}")
     return Options(
-        repo=a.repo,
+        repo=a.repo or "",  # --here: the id is derived in run()
         branch=a.branch,
         detach=a.detach,
         base=a.base,
@@ -199,7 +206,15 @@ class Creator:
             if value is not None:
                 worktrees.check_ref_name(self.git, value, what=what)
         resolver = Resolver(self.config, self.state, self.git)
-        res = resolver.locate(o.repo, auto_clone=False if self.dry else None)
+        # --here never clones: the clone is the one the caller stands in
+        no_clone = self.dry or o.standing_in is not None
+        res = resolver.locate(o.repo, auto_clone=False if no_clone else None)
+        if o.standing_in is not None and not here.same_clone(o.standing_in, res.clone_path):
+            raise WtctlError(
+                "remote_mismatch",
+                f"--here: {o.repo} resolves to the clone {res.clone_path}, not to the clone the "
+                "current directory belongs to; create never substitutes another clone",
+            )
         res.require_sha1()
         res.require_anchor()
         self.res = res
@@ -1504,11 +1519,18 @@ class Creator:
 
 
 def run(ctx: Context) -> Result:
+    if ctx.args.here and ctx.args.throwaway:
+        raise UsageError("--here and --throwaway are mutually exclusive")
     if ctx.args.throwaway:
+        if ctx.args.repo is None:
+            raise UsageError("create --throwaway needs --repo <repo-id>")
         from .. import throwaway  # noqa: PLC0415 - throwaway imports record helpers from here
 
         return throwaway.run(ctx)
     opts = parse_options(ctx)
+    if ctx.args.here:
+        found = here.identify(ctx)
+        opts = dataclasses.replace(opts, repo=found.repo, standing_in=found)
     return Creator(ctx, opts).run()
 
 
