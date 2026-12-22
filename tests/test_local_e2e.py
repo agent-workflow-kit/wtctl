@@ -101,8 +101,8 @@ class E2E:
         return data["error"]
 
     def made(self, *argv: str) -> dict[str, Any]:
-        rec = self.ok("create", "--repo", REPO, "--no-bootstrap", *argv, schema="wtctl/cli/create.json")
-        return rec["record"]
+        args = ("create", "--repo", REPO, "--no-bootstrap", *argv)
+        return self.ok(*args, schema="wtctl/cli/create.json")["record"]
 
 
 @pytest.fixture
