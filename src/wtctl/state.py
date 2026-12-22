@@ -629,7 +629,7 @@ class State:
         if runs is not None:
             for r in self._conn.execute(
                 'SELECT argv_json, "exit", duration_ms, output_tail FROM bootstrap_runs '
-                "WHERE record_id = ? AND run = ? ORDER BY step",
+                "WHERE record_id = ? AND run = ? AND step >= 0 ORDER BY step",
                 (record_id, runs),
             ):
                 steps.append(
@@ -811,6 +811,24 @@ class State:
                 (state, json.dumps(list(results), sort_keys=True), record_id),
             )
             return cur.rowcount == 1
+
+    def add_result(self, record_id: str, result: Mapping[str, Any]) -> bool:
+        """Keep ``result`` (a ``setup_result`` object) as the last run of its event, beside the
+        others, in one transaction. False when the record has no reservation."""
+        with self._txn() as c:
+            row = c.execute(
+                "SELECT results FROM setup_reservations WHERE record_id = ?", (record_id,)
+            ).fetchone()
+            if row is None:
+                return False
+            by_event = {r["event"]: r for r in json.loads(row["results"])}
+            by_event[result["event"]] = dict(result)
+            ordered = [by_event[k] for k in sorted(by_event)]
+            c.execute(
+                "UPDATE setup_reservations SET results = ? WHERE record_id = ?",
+                (json.dumps(ordered, sort_keys=True), record_id),
+            )
+            return True
 
     def set_commands(self, record_id: str, commands: Mapping[str, Any]) -> bool:
         """Replace the stored teardown commands of a reservation (``remove`` does this, from the

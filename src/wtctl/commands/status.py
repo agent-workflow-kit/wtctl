@@ -14,6 +14,7 @@ from .. import removal_content, removal_status
 from ..context import Context, Result
 from ..errors import UsageError
 from ..output import escape_control
+from ..setup_view import human_lines
 
 SHA = re.compile(r"[0-9a-f]{40}")
 
@@ -44,7 +45,10 @@ def human(data: dict[str, Any]) -> str:
     if data["human_required"]:
         lines.append("  removal needs a human actor")
     lines += [f"  warning: {w}" for w in data["warnings"]]
-    return "\n".join(escape_control(x) for x in lines)
+    out = "\n".join(escape_control(x) for x in lines)
+    if "setup" in data:  # escaped line by line in human_lines
+        out += "\n" + "\n".join(human_lines(data["setup"], "  "))
+    return out
 
 
 def run(ctx: Context) -> Result:

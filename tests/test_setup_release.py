@@ -210,6 +210,33 @@ def test_a_skipped_teardown_keeps_the_values_says_so_and_reconcile_reports_it(
     assert release(w, capsys, rec["id"]).code == 0 and held(w) == 0
 
 
+def test_a_released_removal_has_no_setup_member_in_its_json(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    assert "setup" in rec
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    validate("wtctl/cli/remove.json", r.json())
+    assert r.json()["record"]["state"] == "removed"
+    assert "setup" not in r.json()["record"]  # the release deleted the row: nothing left to show
+    assert held(w) == 0
+    assert not any("teardown skipped" in x for x in r.json()["warnings"])
+
+
+def test_a_kept_reservation_shows_its_setup_and_values_in_the_removal_json(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    r = remove(w, capsys, rec["id"], "--skip-teardown", human=True)
+    assert r.code == 0, r.out
+    validate("wtctl/cli/remove.json", r.json())
+    setup = r.json()["record"]["setup"]
+    assert setup["teardown"] == "skipped" and setup["values"]
+    assert any(f"wtctl release {rec['id']}" in x for x in r.json()["warnings"])
+    assert held(w) == 1
+
+
 def test_a_crash_between_the_delete_and_the_release_is_finished_by_a_human_release(
     w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:
@@ -403,46 +430,6 @@ def test_the_post_reconcile_hook_payload_masks_values_embedded_in_held_commands(
 
 def with_create_scripts() -> dict[str, Any]:
     return teardown_decl(**{"pre-create": script(DOWN), "post-create": script(DOWN)})
-
-
-def test_every_script_run_logs_one_setup_script_event_without_output_or_values(
-    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    rec, _ = made(w, capsys, tmp_path, with_create_scripts())
-    assert [x["details"]["event"] for x in log_records(w, "setup_script")] == [
-        "pre-create",
-        "post-create",
-    ]
-    vals = reserved_values(w)
-    assert remove(w, capsys, rec["id"]).code == 0
-    events = log_records(w, "setup_script")
-    assert [x["details"]["event"] for x in events] == [
-        "pre-create",
-        "post-create",
-        "pre-remove",
-        "post-remove",
-    ]
-    text = (state_dir(w) / "log.jsonl").read_text()
-    for e in events:
-        validate("wtctl/log.json", e)
-        assert e["id"] == rec["id"] and e["level"] == "info"
-        assert set(e["details"]) == {"event", "exit", "duration_ms", "log"}
-        assert e["details"]["exit"] == 0 and isinstance(e["details"]["duration_ms"], int)
-        assert e["details"]["log"].endswith(f"{e['details']['event']}.log")
-    assert all(v not in text for v in vals)
-    assert "down.sh" not in text  # no command text either
-
-
-def test_a_failing_script_logs_a_warn_setup_script_event(
-    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
-) -> None:
-    decl = teardown_decl(**{"pre-create": script(DOWN)})
-    push_scripts(w, decl, {DOWN: "#!/bin/sh\nexit 5\n"})
-    assert w.create(capsys, "--name", "bad").code != 0
-    e = log_records(w, "setup_script")[0]  # the teardown of the failed create logs its own
-    assert e["details"]["event"] == "pre-create"
-    assert e["level"] == "warn" and e["details"]["exit"] == 5
-    validate("wtctl/log.json", e)
 
 
 def test_a_journal_error_that_is_not_io_never_raises_into_the_script_run(

@@ -4,6 +4,7 @@ from __future__ import annotations
 
 from typing import Any
 
+from . import setup_view
 from .state import Record, State
 
 # The object's members, in the order docs/interface.md lists them.
@@ -22,4 +23,4 @@ def record_object(state: State, record: Record) -> dict[str, Any]:
     full["bootstrap"] = (
         None if record["object_type"] == "throwaway" else state.bootstrap_info(record["id"])
     )
-    return {k: full[k] for k in FIELDS}
+    return setup_view.attach(state, {k: full[k] for k in FIELDS})

@@ -46,6 +46,7 @@ from . import (
     removal_status,
     removal_teardown,
     removalfs,
+    setup_view,
     worktrees,
 )
 from .bootstrapper import lease_ticker
@@ -622,7 +623,11 @@ class Remover:
             object_id=rec["id"],
             repo=rec["repo"],
             labels=rec["labels"],
-            record=record_object(rec, self.state.bootstrap_summary(rec["id"])),
+            record=setup_view.attach(  # a hook gets [masked] for each value
+                self.state,
+                record_object(rec, self.state.bootstrap_summary(rec["id"])),
+                hook=True,
+            ),
             checks=self.ordered(),
             merged_head=self.o.merged_head,
             overridden=list(self.overridden),
@@ -1507,6 +1512,8 @@ class Remover:
                 self._announce_removed(removed, out, branch_deleted, kept)
             raise
         self._announce_removed(removed, out, branch_deleted, kept)
+        # after post-remove, so it shows the teardown as it ended; the output holds the values
+        out = setup_view.attach(self.state, out)
         data = {
             "record": out,
             "checks": self.ordered(),
@@ -1530,7 +1537,7 @@ class Remover:
             object_id=removed["id"],
             repo=removed["repo"],
             labels=removed["labels"],
-            record=out,
+            record=setup_view.attach(self.state, out, hook=True),
             branch_deleted=branch_deleted,
             branch_kept_reason=kept,
             overridden=list(self.overridden),

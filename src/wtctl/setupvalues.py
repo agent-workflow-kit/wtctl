@@ -8,7 +8,8 @@ the reservation is inserted), none repeats within the draw, and a port with ``sk
 be bound right now on all four addresses. Each variable examines at most 1000 candidates; finding
 none is :class:`ValuesExhausted`.
 
-Seams: TODO(#134) output of the values; the reservation rows and their release are in ``state``.
+Seams: the reservation rows and their release are in ``state``; showing the values is in
+``setup_view``.
 """
 
 from __future__ import annotations

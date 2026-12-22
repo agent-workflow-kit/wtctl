@@ -86,9 +86,8 @@ class CreateScripts:
         term_grace: float = TERM_GRACE,
         environ: Mapping[str, str] | None = None,
         logs_root: Path | None = None,
-        on_result: Callable[[str, ScriptResult], None] | None = None,
+        on_result: Callable[[ScriptResult], None] | None = None,
     ) -> None:
-        self.on_result = on_result
         self.config, self.settings, self.state, self.setup = config, settings, state, setup
         self.main_env, self.repo, self.clone_path, self.path = main_env, repo, clone_path, path
         self.warn = warn
@@ -96,6 +95,7 @@ class CreateScripts:
         self.runner, self.term_grace = runner, term_grace
         self.environ = os.environ if environ is None else environ
         self.logs_root = logs_root
+        self.on_result = on_result
 
     # -- what is declared ----------------------------------------------------------------------
 
@@ -147,7 +147,7 @@ class CreateScripts:
             values=reservation["values"],
         )
         mask = mask_list(self.config, self.environ, env, reservation["values"])
-        return run_event(
+        result = run_event(
             event,
             list(script.run),
             timeout=script.timeout,
@@ -162,6 +162,8 @@ class CreateScripts:
             warn=self.warn,
             on_result=self.on_result,
         )
+        self.state.add_result(record["id"], result.as_dict())  # shown by show and status
+        return result
 
     # -- the teardown after a failed create ----------------------------------------------------
 
@@ -334,7 +336,9 @@ class CreateScripts:
             with private_script_dir(file.path if file else None, file.data if file else b"") as d:
                 return self._run("pre-create", record, d, on_tick)
         except ScriptRefused as exc:
-            return refused_result("pre-create", exc.message)
+            refused = refused_result("pre-create", exc.message)
+            self.state.add_result(record["id"], refused.as_dict())
+            return refused
 
     def post_create(
         self, record: Mapping[str, Any], wt: Worktree, on_tick: Tick | None
@@ -353,5 +357,7 @@ class CreateScripts:
             try:
                 read_worktree_script(wt, rel)
             except ScriptRefused as exc:
-                return refused_result("post-create", exc.message)
+                refused = refused_result("post-create", exc.message)
+                self.state.add_result(record["id"], refused.as_dict())
+                return refused
         return self._run("post-create", record, wt.cwd, on_tick)

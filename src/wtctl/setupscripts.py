@@ -18,8 +18,8 @@ module is the mechanism and nothing else:
 
 Seams: the teardown of a failed create runs in setupcreate (#131), that of ``remove``
 (``pre-remove`` and ``post-remove``, the ``teardown`` checks) in removal_teardown (#132);
-``release`` and a removal call :meth:`CopyStore.remove`; TODO(#134) ``show`` and ``status``
-reporting of the results.
+TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`). Showing the stored results is in
+``setup_view``.
 """
 
 from __future__ import annotations
@@ -440,7 +440,7 @@ def run_event(
     runner: Callable[..., gateway.StepResult] = gateway.run_step,
     logs_root: Path | None = None,
     warn: Callable[[str], None] | None = None,
-    on_result: Callable[[str, ScriptResult], None] | None = None,
+    on_result: Callable[[ScriptResult], None] | None = None,
 ) -> ScriptResult:
     """Run one script: ``argv`` directly (no shell, no template), in its own session and process
     group, stdin ``/dev/null``, combined output capped to the last 64 KiB. On the timeout, or when
@@ -500,42 +500,40 @@ def run_event(
         stopped=stopped,
     )
     if on_result is not None:
-        on_result(record_id, result)
+        on_result(result)
     return result
 
 
-def script_logger(
-    journal: Any,
-    *,
-    actor: str | None,
-    repo: str | None,
-    decision_ids: Sequence[str],
-    warn: Callable[[str], None],
-) -> Callable[[str, ScriptResult], None]:
-    """An ``on_result`` callback that appends one ``setup_script`` log event per script run:
-    the event name, exit, duration in ms and the log path. Never the output, the command or a
-    value. A failed write, or a record the journal refuses, only warns."""
+def log_script_result(
+    ctx: Any, record_id: str, repo: str | None, warn: Callable[[str], None]
+) -> Callable[[ScriptResult], None]:
+    """The ``on_result`` of a script run: one ``setup_script`` record in ``log.jsonl`` (event, exit,
+    duration and log path; never the output or a value). A write failure is a warning."""
+    from . import audit
 
-    def log(record_id: str, result: ScriptResult) -> None:
+    journal = audit.journal_for(ctx)
+
+    def log(result: ScriptResult) -> None:
         try:
-            text = journal.log_best_effort(
+            problem = journal.log_best_effort(
                 "setup_script",
-                actor=actor,
-                level="info" if result.ok else "warn",
+                actor=ctx.actor.value,
+                level="info" if result.exit == 0 else "warn",
                 id=record_id,
                 repo=repo,
-                decision_ids=decision_ids,
+                decision_ids=ctx.decision_ids,
                 details={
                     "event": result.event,
                     "exit": result.exit,
+                    "timed_out": result.timed_out,
                     "duration_ms": result.duration_ms,
                     "log": result.log,
                 },
             )
-        except WtctlError as exc:  # a log record the journal refuses: never raise into the run
-            text = f"could not log the setup_script event: {exc.message}"
-        if text:
-            warn(text)
+        except WtctlError as exc:  # a record the journal refuses: never raise into the run
+            problem = f"could not log the setup_script event: {exc.message}"
+        if problem:
+            warn(problem)
 
     return log
 
@@ -558,7 +556,6 @@ __all__ = [
     "ScriptResult",
     "log_path",
     "mask_list",
-    "script_logger",
     "private_script_dir",
     "read_worktree_script",
     "refused_result",
