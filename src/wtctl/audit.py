@@ -99,9 +99,10 @@ AUDIT_INPUTS: Mapping[str, frozenset[str]] = {
 }
 
 # Keys that only a local-mode removal adds (Local mode, JSON compatibility): the base ref that
-# containment was checked against and its tip. TODO(#121): ``ignored_deleted`` for ``remove``.
+# containment was checked against and its tip. ``remove`` adds
+# ``ignored_deleted``: the count of ignored entries deleted with the worktree (never their paths).
 AUDIT_OPTIONAL_INPUTS: Mapping[str, frozenset[str]] = {
-    "remove": frozenset({"base", "base_sha"}),
+    "remove": frozenset({"base", "base_sha", "ignored_deleted"}),
     "branch_delete": frozenset({"base", "base_sha"}),
 }
 
@@ -545,6 +546,10 @@ class Journal:
             or (isinstance(inputs["base_sha"], str) and _SHA.fullmatch(inputs["base_sha"]))
         ):
             raise _internal("audit input base_sha must be a sha or null")
+        if "ignored_deleted" in inputs:
+            n = inputs["ignored_deleted"]
+            if isinstance(n, bool) or not isinstance(n, int) or n < 0:
+                raise _internal("audit input ignored_deleted must be a non-negative integer")
         if action == "clone_accept":
             anchors = inputs["anchors"]
             if not isinstance(anchors, list | tuple) or not anchors:

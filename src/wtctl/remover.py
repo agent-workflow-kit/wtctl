@@ -124,6 +124,7 @@ class Remover:
         self.head_contained = False  # HEAD was contained in the base at step 9
         self.step6_full: dict[str, set[str]] = {}  # local mode: every detail seen at step 6
         self.audit_common: dict[str, Any] = {}
+        self.ignored_deletions: dict[str, Any] | None = None  # local mode: the latest listing
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -393,6 +394,7 @@ class Remover:
         inp = self._inputs(self.st)
         try:
             self.checks.update(removal_content.run_all(inp))
+            self.ignored_deletions = inp.ignored_deletions
             self.head = removal_content.head_sha(inp)
         except fsafe.FsafeError as exc:
             self.checks["integrity"] = {
@@ -453,6 +455,7 @@ class Remover:
         for name, check in self.ordered().items():
             if check["status"] not in ("pass",):
                 lines.append(f"  {name}: {check['status']} ({len(check['details'])})")
+        lines += [_escape(x) for x in removal_content.ignored_summary(self.ignored_deletions)]
         if self.overridden:
             lines.append(f"  --force overrides: {', '.join(self.overridden)}")
         lines += [f"  warning: {w}" for w in self.warnings]
@@ -551,6 +554,8 @@ class Remover:
         try:
             head = removal_content.head_sha(inp)
             results = removal_content.tracked_untracked_ignored(inp)
+            if self.local_mode:  # what is deleted is the list this re-check saw
+                self.ignored_deletions = inp.ignored_deletions
             results["stash"] = removal_content.stash(inp, head)
             nested = removal_content.nested_repos(inp)
             sub_dirty = _submodule_details(nested["details"])
@@ -1212,6 +1217,8 @@ class Remover:
             seen = self.contain.base if self.contain is not None else None
             inputs["base"] = seen.ref if seen else None
             inputs["base_sha"] = seen.tip if seen else None
+            if self.ignored_deletions is not None:
+                inputs["ignored_deleted"] = self.ignored_deletions["count"]
         self.journal.check_writable()
         ok = self.journal.prepare_audit("remove", inputs=inputs, result="ok", **common)
         bad = self.journal.prepare_audit("remove", inputs=inputs, result="error", **common)
@@ -1290,6 +1297,8 @@ class Remover:
             "branch_kept_reason": kept,
             "warnings": self.warnings,
         }
+        if self.ignored_deletions is not None:
+            data["ignored_deletions"] = self.ignored_deletions
         human = f"removed {removed['name']} ({_escape(removed['path'])})"
         return Result(data, human=human)
 

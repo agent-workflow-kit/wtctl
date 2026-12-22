@@ -100,6 +100,7 @@ class Status:
         self.directory_gone = False  # a partial record whose remaining path no longer exists
         self.baseline_current: baselinesvc.Baseline | None = None
         self.local_mode = False  # the record's repo is in local mode (no mirror, containment)
+        self.ignored_deletions: dict[str, Any] | None = None  # local mode: ignored entries listed
 
     # -- the checks ---------------------------------------------------------------------------
 
@@ -300,6 +301,7 @@ class Status:
             inp.no_remote = settings.remote is None or r["remote"] is None
         try:
             self.checks.update(removal_content.run_all(inp))
+            self.ignored_deletions = inp.ignored_deletions
         except fsafe.FsafeError as exc:
             # the directory changed identity under the scan: integrity no longer holds
             self.checks["integrity"] = {
@@ -490,7 +492,7 @@ class Status:
         r = self.record
         would, reason = self.verdict()
         ordered = {k: self.checks[k] for k in ORDER if k in self.checks}
-        return {
+        out = {
             "id": r["id"],
             "object_type": r["object_type"],
             "would_remove": would,
@@ -505,6 +507,9 @@ class Status:
             "current_branch": self.current_branch,
             "warnings": self.warnings,
         }
+        if self.ignored_deletions is not None:
+            out["ignored_deletions"] = self.ignored_deletions
+        return out
 
 
 def require_removal_supported(config: Any, record: dict[str, Any]) -> None:
