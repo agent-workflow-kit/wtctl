@@ -32,6 +32,7 @@ from . import (
     idlewait,
     linkcheck,
     localbase,
+    output,
     reconcile_probe,
     removal_content,
     removal_delete,
@@ -455,7 +456,8 @@ class Remover:
         for name, check in self.ordered().items():
             if check["status"] not in ("pass",):
                 lines.append(f"  {name}: {check['status']} ({len(check['details'])})")
-        lines += [_escape(x) for x in removal_content.ignored_summary(self.ignored_deletions)]
+        listing = removal_content.ignored_summary(self.ignored_deletions)
+        lines += [output.escape_control(x) for x in listing]
         if self.overridden:
             lines.append(f"  --force overrides: {', '.join(self.overridden)}")
         lines += [f"  warning: {w}" for w in self.warnings]

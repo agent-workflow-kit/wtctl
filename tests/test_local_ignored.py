@@ -387,3 +387,66 @@ def test_a_mount_point_below_an_ignored_directory_refuses(tmp_path: Path) -> Non
         capture_output=True, text=True, timeout=300, env=env, check=False, cwd=root,
     )  # fmt: skip
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]
+
+
+# -- the confirmation prompt and local mode off ----------------------------------------------------
+
+
+def prompt_stderr(w: NR, rec: dict[str, Any]) -> str:
+    """Run ``remove`` as a human on a fake TTY without ``--yes``, answer ``n``, return stderr."""
+    import contextlib
+    import io
+
+    from wtctl.cli import main
+    from wtctl.context import Runtime
+    from wtctl.gateway import Gateway
+
+    rt = Runtime(
+        stdin_isatty=True,
+        me_name="alice",
+        gateway=Gateway(scanner=w.scanner, git_runner=w.git_runner),
+    )
+    out, err = io.StringIO(), io.StringIO()
+    old_stdin = sys.stdin
+    sys.stdin = io.StringIO("n\n")
+    try:
+        with contextlib.redirect_stdout(out), contextlib.redirect_stderr(err):
+            main(
+                ["--config", w.config(), "--actor", "human:tester", "remove", rec["id"]],
+                runtime=rt,
+            )
+    finally:
+        sys.stdin = old_stdin
+    assert wt_of(rec).exists()  # declined: nothing was deleted
+    return err.getvalue()
+
+
+def test_the_prompt_escapes_ignored_names_fully(w: NR) -> None:
+    rec = made(w)
+    name = "a\x9bb\u202ec\u2028d\x1be\nf.secret"
+    (wt_of(rec) / name).write_text("s")
+    text = prompt_stderr(w, rec)
+    assert "Remove? [y/N]" in text
+    for raw in ("\x9b", "\u202e", "\u2028", "\x1b"):
+        assert raw not in text
+    for esc in ("\\x9b", "\\u202e", "\\u2028", "\\x1b", "\\x0a"):
+        assert esc in text
+    assert not any(line.startswith("f.secret") for line in text.split("\n"))
+
+
+def test_local_mode_off_has_no_ignored_deletions_key(
+    tmp_path: Path,
+    private_home: Path,
+    inproc,
+    capsys,  # noqa: ANN001
+) -> None:
+    from tests.removelib import RR
+
+    r = RR(tmp_path, private_home).start(capsys)
+    (r.wt / "node_modules").mkdir()
+    (r.wt / "node_modules" / "x").write_text("x")
+    assert "ignored_deletions" not in r.st(capsys)
+    dry = r.status(capsys, "--dry-run", cmd=("remove",))
+    assert dry.code == 0, (dry.out, dry.err)
+    assert "ignored_deletions" not in dry.json()
+    assert r.wt.exists()
