@@ -390,6 +390,7 @@ def test_local_mode_never_touches_the_mirror_or_the_network_in_reconcile(w: NR) 
     before = sorted(
         (p, p.stat().st_mtime_ns) for p in (w.mirrors / "mirrors").rglob("*")
     )  # create built one
+    assert before, "the mirror tree snapshot must not be empty"
     reports = vanish_and_settle(w, rec)
     assert not entry(rec) and state(w, rec) == "gone"
     assert "fetch_failed" not in [r["kind"] for r in reports]
