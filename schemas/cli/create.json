@@ -39,6 +39,42 @@
     "dry_run": {
       "type": "boolean",
       "description": "true: what the command would do; nothing was changed and no hooks ran."
+    },
+    "fetched": {
+      "type": "object",
+      "description": "Only with create --throwaway --fetch-ref (interface: Throwaway create order, Fetching a named ref): what was asked and what it gave. Absent otherwise.",
+      "properties": {
+        "ref": {
+          "type": "string",
+          "minLength": 1,
+          "maxLength": 256,
+          "description": "The --fetch-ref value."
+        },
+        "url": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "description": "The URL fetched from (credential-free, https form for --from-url); null in a dry run without --from-url."
+        },
+        "commit": {
+          "oneOf": [
+            {
+              "$ref": "../defs.json#/$defs/sha"
+            },
+            {
+              "type": "null"
+            }
+          ],
+          "description": "The commit the ref named and that was checked out; null in a dry run."
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "ref",
+        "url",
+        "commit"
+      ]
     }
   },
   "additionalProperties": false,

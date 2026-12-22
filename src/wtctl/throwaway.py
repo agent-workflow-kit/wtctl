@@ -21,10 +21,11 @@ import dataclasses
 import os
 from typing import Any
 
-from . import audit, fsafe, fsafe_child, hooks, removal_delete, urls, worktrees
+from . import audit, fetchref, fsafe, fsafe_child, hooks, removal_delete, urls, worktrees
 from . import labels as labelmod
 from .context import Context, Result
 from .credentials import (
+    NetworkAuth,
     NetworkKind,
     prepare_network_auth,
     rejected_token_error,
@@ -66,12 +67,14 @@ NOT_OUR_REF = ("not our ref", "couldn't find remote ref", "unadvertised object")
 @dataclasses.dataclass
 class Options:
     repo: str
-    ref: str
+    ref: str | None  # the commit id; None with --fetch-ref (known only after the fetch)
     source: str
     depth: int | None
     labels: list[str]
     hook_flags: dict[str, list[str]]
     override_escalation: bool
+    fetch_ref: str | None = None  # --fetch-ref: a ref name (or a full sha) to fetch
+    from_url: str | None = None  # --from-url, validated and in fetch form
 
 
 def parse_options(ctx: Context) -> Options:
@@ -90,13 +93,27 @@ def parse_options(ctx: Context) -> Options:
         if value not in (None, False):
             raise UsageError(f"{flag} is not accepted with --throwaway")
     urls.validate_repo_id(a.repo)
-    if a.ref is None:
-        raise UsageError("--throwaway needs --ref <40-hex commit id>")
-    if not SHA.fullmatch(a.ref):
+    fetch_ref = a.fetch_ref
+    from_url = a.from_url
+    if fetch_ref is not None:
+        if a.ref is not None:
+            raise UsageError("--ref and --fetch-ref are mutually exclusive")
+        fetchref.validate_fetch_ref(fetch_ref)
+        if from_url is not None:
+            from_url = fetchref.validate_from_url(from_url)
+    elif from_url is not None:
+        raise UsageError("--from-url needs --fetch-ref")
+    elif a.ref is None:
+        raise UsageError("--throwaway needs --ref <40-hex commit id> or --fetch-ref <ref>")
+    elif not SHA.fullmatch(a.ref):
         raise UsageError("--ref must be a full 40-digit lowercase hex commit id")
     if a.depth is not None and a.depth < 0:
         raise UsageError("--depth must be an integer of 0 or more (0 = full history)")
     source = a.source or "auto"
+    if fetch_ref is not None:
+        if source == "local":
+            raise UsageError("--fetch-ref fetches from a remote: --source local cannot be used")
+        source = "remote"
     if source == "local" and a.depth not in (None, 0, 1):
         raise UsageError("--source local copies the full history (0) or depth 1; use --depth 0|1")
     labelmod.merge_labels((), a.label)
@@ -112,6 +129,8 @@ def parse_options(ctx: Context) -> Options:
         labels=list(a.label),
         hook_flags=hook_flags,
         override_escalation=a.override_escalation,
+        fetch_ref=fetch_ref,
+        from_url=from_url,
     )
 
 
@@ -175,6 +194,8 @@ class ThrowawayCreator:
         self.journal = audit.journal_for(ctx)
         self.dfd: int | None = None  # the throwaway directory, open from creation to the end
         self.record: Record | None = None
+        self.fetched_url: str | None = None  # the URL the ref was fetched from
+        self.sha: str | None = opts.ref  # the commit; with --fetch-ref, set by the fetch
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -195,6 +216,11 @@ class ThrowawayCreator:
         o = self.o
         if not self._no_remote:
             return
+        if o.fetch_ref is not None:
+            raise UsageError(
+                f"repos.{o.repo} has no remote: --fetch-ref and --from-url need one "
+                "(a local-mode repo has only its own clone)"
+            )
         if o.source == "remote" or (o.source == "auto" and o.depth not in (None, 0, 1)):
             raise UsageError(
                 f"repos.{o.repo} has no remote: a throwaway of it copies the clone "
@@ -483,6 +509,7 @@ class ThrowawayCreator:
         self._make_dir(record)
         self._init_repository()
         plan = self._choose()
+        self.fetched_url = plan.url
         record = self.state.transition(record["id"], "creating", "creating", fetch_url=plan.url)
         self._check_lease(rlease)
         if plan.source == "local":
@@ -499,6 +526,7 @@ class ThrowawayCreator:
                 source=plan.source,
                 depth=plan.depth,
                 fetch_url=plan.url,
+                ref=self.sha,
             )
         except WtctlError as exc:
             if exc.code != "busy":
@@ -644,7 +672,11 @@ class ThrowawayCreator:
 
     def _choose(self) -> Plan:
         o, res = self.o, self.res
-        has = res is not None and clone_has_commit(self.git, res.common_dir, o.ref)
+        has = (
+            o.ref is not None
+            and res is not None
+            and clone_has_commit(self.git, res.common_dir, o.ref)
+        )
         if o.source == "local" or self._no_remote:
             if res is None or not has:
                 raise WtctlError(
@@ -661,6 +693,8 @@ class ThrowawayCreator:
         if source == "local":
             assert res is not None
             return Plan("local", depth, res.clone_path)
+        if o.from_url is not None:
+            return Plan("remote", depth, o.from_url)
         return Plan("remote", depth, mirror_url(self._remote_url()))
 
     def _remote_url(self) -> str:
@@ -683,20 +717,30 @@ class ThrowawayCreator:
             self.config,
             clone_dir=self.res.common_dir,
             throwaway=self.path,
-            sha=self.o.ref,
+            sha=self.sha or "",
             depth=plan.depth,
             verify=self._verify,
         )
 
-    def _fill_remote(self, plan: Plan) -> None:
-        ref = self.o.ref
-        auth = prepare_network_auth(
+    def _auth(self, url: str) -> NetworkAuth:
+        """The credentials of the fetch. A URL given with ``--from-url`` gets the host's token
+        only when its host is the repo's own; any other host (a fork elsewhere) is anonymous."""
+        o = self.o
+        if o.from_url is not None and not fetchref.token_applies(url, o.repo):
+            return NetworkAuth("https", hostport=urls.url_host(url))
+        return prepare_network_auth(
             self.config,
-            plan.url,
+            url,
             environ=os.environ,
             gateway=self.ctx.gateway,
             warn=self.warnings.append,
         )
+
+    def _fill_remote(self, plan: Plan) -> None:
+        o = self.o
+        auth = self._auth(plan.url)
+        ref = o.fetch_ref if o.fetch_ref is not None else o.ref
+        assert ref is not None
         args = ["fetch", "--no-tags", "--no-recurse-submodules"]
         if plan.depth > 0:
             args += ["--depth", str(plan.depth)]
@@ -710,15 +754,20 @@ class ThrowawayCreator:
         outcome = classify_fetch(result)
         err = rejected_token_error(auth, outcome_error(outcome, result))
         if err is not None:
-            if err.code == "fetch_failed" and any(m in result.err for m in NOT_OUR_REF):
+            own = "\n".join(  # a server's own "remote:" lines are not git's answer
+                ln for ln in result.err.splitlines() if not ln.startswith("remote:")
+            )
+            if err.code == "fetch_failed" and any(m in own for m in NOT_OUR_REF):
                 raise WtctlError("ref_not_found", f"the remote does not have commit {ref}")
             raise err
         self._verify()
+        sha = self._fetched_commit(ref) if o.fetch_ref is not None else ref
+        self.sha = sha
         self._delete_fetch_head()
-        if not clone_has_commit(self.git, self.tgit, ref):
-            raise WtctlError("ref_not_found", f"the fetch did not supply the commit {ref}")
+        if not clone_has_commit(self.git, self.tgit, sha):
+            raise WtctlError("ref_not_found", f"the fetch did not supply the commit {sha}")
         self._verify()
-        update = self._git(["update-ref", "--no-deref", "HEAD", ref], timeout=60)
+        update = self._git(["update-ref", "--no-deref", "HEAD", sha], timeout=60)
         self._checked(update, "git update-ref")
         self._verify()
         limit = float(min(self.config.clone_timeout_s, 24 * 86400))
@@ -730,6 +779,16 @@ class ThrowawayCreator:
         )
         self._verify()
         self._head_check()
+
+    def _fetched_commit(self, ref: str) -> str:
+        """The commit ``FETCH_HEAD`` names after fetching ``ref`` (a tag is peeled). A ref that is
+        not a commit, an unreadable ``FETCH_HEAD`` or, for a full sha, another commit is
+        ``ref_not_found``: the server answered for something else than what was asked."""
+        r = self._git(["rev-parse", "--verify", "--quiet", "FETCH_HEAD^{commit}"], timeout=60)
+        sha = r.out.strip()
+        if r.returncode != 0 or not SHA.fullmatch(sha) or (SHA.fullmatch(ref) and sha != ref):
+            raise WtctlError("ref_not_found", "the fetch did not supply a commit for the ref")
+        return sha
 
     def _delete_fetch_head(self) -> None:
         with self._anchor() as anchor:
@@ -746,7 +805,7 @@ class ThrowawayCreator:
 
     def _head_check(self) -> None:
         head = self._checked(self._git(["rev-parse", "HEAD"], timeout=60), "git rev-parse HEAD")
-        if head.out.strip() != self.o.ref:
+        if head.out.strip() != self.sha:
             raise WtctlError("create_failed", "the throwaway's HEAD is not the requested commit")
 
     # -- failure: delete the directory and the record -----------------------------------------
@@ -829,7 +888,12 @@ class ThrowawayCreator:
         self._log(
             "throwaway_create",
             "warn" if post.warnings else "info",
-            {"path": active["path"], "source": active["source"], "depth": active["depth"]},
+            {
+                "path": active["path"],
+                "source": active["source"],
+                "depth": active["depth"],
+                **self._fetched_log(),
+            },
             rec=active,
         )
         data = {
@@ -839,9 +903,27 @@ class ThrowawayCreator:
             "reused": False,
             "warnings": list(self.warnings),
             "dry_run": False,
+            **self._fetched_field(),
         }
         human = f"created throwaway {active['id']} at {active['source']} (depth {active['depth']})"
         return Result(data, human=active["path"], stderr="\n".join([human, *self.warnings]))
+
+    def _fetched_field(self) -> dict[str, Any]:
+        """``fetched`` (additive, only with ``--fetch-ref``): what was asked and what it gave."""
+        o = self.o
+        if o.fetch_ref is None:
+            return {}
+        return {
+            "fetched": {
+                "ref": o.fetch_ref,
+                "url": self.fetched_url or o.from_url,
+                "commit": self.sha,
+            }
+        }
+
+    def _fetched_log(self) -> dict[str, Any]:
+        f = self._fetched_field().get("fetched")
+        return {} if f is None else {"fetch_ref": f["ref"], "commit": f["commit"]}
 
     def _result_dry(self) -> Result:
         now = self.state.timestamp()
@@ -862,6 +944,7 @@ class ThrowawayCreator:
             "reused": False,
             "warnings": list(self.warnings),
             "dry_run": True,
+            **self._fetched_field(),
         }
         return Result(
             data,

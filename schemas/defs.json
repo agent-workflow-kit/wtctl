@@ -1774,7 +1774,7 @@
               "type": "null"
             }
           ],
-          "description": "Throwaway: the checked-out commit. Worktree: --ref, else null."
+          "description": "Throwaway: the checked-out commit (null while a --fetch-ref create has not fetched yet, and in its dry run). Worktree: --ref, else null."
         },
         "source": {
           "enum": [
@@ -2001,7 +2001,15 @@
                 "type": "null"
               },
               "ref": {
-                "$ref": "#/$defs/sha"
+                "oneOf": [
+                  {
+                    "$ref": "#/$defs/sha"
+                  },
+                  {
+                    "type": "null"
+                  }
+                ],
+                "description": "null only while a --fetch-ref create has not fetched yet (and in its dry run)."
               },
               "source": {
                 "enum": [
