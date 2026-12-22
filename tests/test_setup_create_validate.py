@@ -355,7 +355,7 @@ def test_a_branch_that_moved_after_the_declaration_was_read_fails_the_create_and
         w.g(["update-ref", "refs/heads/local-b", moved_to])
 
     monkeypatch.setattr(Creator, "_load_setup", load_then_move)
-    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["x"]}}})
+    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["true"]}}})
     r = w.create(capsys, "--name", "moved", "--branch", "local-b")
     assert r.code == 12 and cause(r) == "setup_declaration", r.out
     assert w.count("records") == 0
@@ -364,6 +364,6 @@ def test_a_branch_that_moved_after_the_declaration_was_read_fails_the_create_and
 
 
 def test_a_branch_that_did_not_move_creates(w: CW, capsys: pytest.CaptureFixture[str]) -> None:
-    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["x"]}}})
+    opt_in(w, declaration={"version": 1, "scripts": {"post-create": {"run": ["true"]}}})
     r = w.create(capsys, "--name", "stays", "--branch", "local-b")
     assert r.code == 0, r.out

@@ -542,7 +542,8 @@ def test_create_reserves_values_in_the_creating_transaction_and_never_the_main_o
     assert (
         len(res) == 1 and res[0]["repo"] == REPO and res[0]["started"] == 1
     )  # the env file was written
-    assert json.loads(res[0]["main_names"]) == ["PORT"]
+    # every name the main checkout's listed env file assigns (a script's environment drops them)
+    assert json.loads(res[0]["main_names"]) == ["DB_NAME", "PORT"]
     # the main checkout's 3000 is never issued and 3001 is reserved: nothing is left
     again = w.create(capsys, "--name", "two")
     assert again.code == 12 and cause(again) == "values_exhausted"

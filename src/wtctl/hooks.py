@@ -121,8 +121,12 @@ def hook_env(
     hook: str,
     object_id: str | None,
     object_type: str,
+    path: str | None = None,
+    repo: str | None = None,
 ) -> dict[str, str]:
     """``environ`` minus every ``hosts.*.token_env`` variable, plus the ``WTCTL_*`` hook variables.
+    The hooks of a worktree record also get ``WTCTL_PATH`` and ``WTCTL_REPO`` (``path`` and
+    ``repo``; the path is the planned one at ``pre-create``).
 
     Accident prevention, not a boundary (interface: Residual risks). Only ids and names go in
     the environment; untrusted text travels in the stdin payload.
@@ -132,6 +136,10 @@ def hook_env(
     env["WTCTL_HOOK"] = hook
     env["WTCTL_ID"] = object_id or ""
     env["WTCTL_OBJECT_TYPE"] = object_type
+    if path is not None:
+        env["WTCTL_PATH"] = path
+    if repo is not None:
+        env["WTCTL_REPO"] = repo
     return env
 
 

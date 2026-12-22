@@ -87,6 +87,18 @@ def test_post_remove_hook_gets_the_outcome_and_failure_only_warns(w: RR, capsys)
     assert any("post-remove" in x for x in d["warnings"]) and not w.wt.exists()
 
 
+def test_remove_hooks_of_a_worktree_get_the_path_and_the_repo(w: RR, capsys) -> None:  # noqa: ANN001
+    w.start(capsys)
+    pre, post = w.tmp / "pre.env", w.tmp / "post.env"
+    w.top["hooks"] = {
+        "pre-remove": [{"cmd": hook(w, "pe", f"echo $WTCTL_PATH $WTCTL_REPO > {pre}")}],
+        "post-remove": [{"cmd": hook(w, "qe", f"echo $WTCTL_PATH $WTCTL_REPO > {post}")}],
+    }
+    d = w.removed()
+    want = [d["record"]["path"], d["record"]["repo"]]
+    assert pre.read_text().split() == want and post.read_text().split() == want
+
+
 # -- audit -------------------------------------------------------------------------------------
 
 

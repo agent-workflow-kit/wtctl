@@ -319,7 +319,9 @@ class ReservationRequest:
     (docs/interface.md, Worktree setup, Values). ``draw`` is called inside that transaction with a
     function that says whether a value is reserved by any record of any repo, so what it picks
     cannot be taken by a concurrent create; what it raises aborts the insert (no record, no
-    reservation). ``commands`` is stored as JSON, ``main_names`` the listed names."""
+    reservation). ``commands`` is stored as JSON; ``main_names`` are the names the main checkout's
+    listed env files assign at create, the listed ones included (a script's environment drops
+    them)."""
 
     repo: str
     path: str
@@ -732,7 +734,7 @@ class State:
     def mark_setup_started(self, record_id: str) -> bool:
         """Mark setup started: call immediately before the first script runs or the first env
         file is written, whichever comes first. Idempotent; False when there is no reservation."""
-        # called before the first env file is written (#129); TODO(#130) before a script
+        # called before the first env file is written (#129) and before a script runs (#130)
         with self._txn() as c:
             cur = c.execute(
                 "UPDATE setup_reservations SET started = 1 WHERE record_id = ?", (record_id,)

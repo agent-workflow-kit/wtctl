@@ -424,7 +424,7 @@ def _post_hook(
     )
     env = hooks.hook_env(
         config, os.environ, hook="post-baseline-accept", object_id=record["id"],
-        object_type="worktree",
+        object_type="worktree", path=record["path"], repo=record["repo"],
     )  # fmt: skip
     specs = hooks.configured_hooks(config, "post-baseline-accept")
     outcome = hooks.run_post_hooks(

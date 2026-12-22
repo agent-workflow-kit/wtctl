@@ -823,6 +823,21 @@ def _term_group(pgid: int) -> None:
         pass
 
 
+def _term_then_kill(proc: subprocess.Popen[bytes], grace: float) -> None:
+    """SIGTERM the group of ``proc``, wait up to ``grace`` seconds for it to empty, then SIGKILL."""
+    _term_group(proc.pid)
+    end = time.monotonic() + grace
+    try:
+        while time.monotonic() < end:
+            proc.poll()
+            if proc.returncode is not None and _group_empty(proc.pid):
+                return
+            time.sleep(_TICK)
+    finally:
+        # Also on a second signal (SystemExit/KeyboardInterrupt) during the grace: never orphan it.
+        _kill_group(proc.pid)
+
+
 def _raise_system_exit(signum: int, _frame: object) -> None:
     raise SystemExit(128 + signum)
 
@@ -842,6 +857,7 @@ def run_step(
     on_tick: Callable[[], bool | None] | None = None,
     term_grace: float | None = None,
     merge_stderr: bool = False,
+    term_on_stop: bool = False,
 ) -> StepResult:
     """Run ``argv`` (no shell) in a new session; see ``StepResult`` for the outcome.
 
@@ -857,8 +873,10 @@ def run_step(
     At the timeout the group gets SIGKILL at once. With ``term_grace`` (seconds) it gets SIGTERM
     first and then the whole grace to leave: the step ends when the group is empty (the leader and
     everything it started have exited), and at the end of the grace the group gets SIGKILL,
-    stragglers that ignored SIGTERM included. ``merge_stderr`` sends stderr into
-    the stdout pipe (one interleaved stream; ``stderr`` of the result stays empty).
+    stragglers that ignored SIGTERM included. With ``term_on_stop`` (and a ``term_grace``) the same
+    SIGTERM-then-grace applies when ``on_tick`` ends the step and when the call is interrupted
+    (SIGTERM/SIGHUP/KeyboardInterrupt); by default those kill at once. ``merge_stderr`` sends
+    stderr into the stdout pipe (one interleaved stream; ``stderr`` of the result stays empty).
     """
     t0 = time.monotonic()
     saved: dict[int, object] = {}
@@ -915,7 +933,10 @@ def run_step(
                     stop = on_tick() is True
                 except Exception:  # noqa: BLE001 - a heartbeat must not abort the step
                     stop = False
-                if stop:  # the caller lost what it ticks for (a lease): end the step
+                if stop and term_on_stop and term_grace and kill_at is None:
+                    _term_group(pid)  # the group keeps the grace, as at a timeout
+                    kill_at = now + term_grace
+                elif stop and kill_at is None:  # the caller lost what it ticks for (a lease)
                     _kill_group(pid)
                     break
             if exited_at is None and _leader_exited(proc):
@@ -997,7 +1018,10 @@ def run_step(
                     pass
     except BaseException:
         if proc is not None:
-            _kill_group(proc.pid)
+            if term_on_stop and term_grace:
+                _term_then_kill(proc, term_grace)
+            else:
+                _kill_group(proc.pid)
         raise
     finally:
         sel.close()

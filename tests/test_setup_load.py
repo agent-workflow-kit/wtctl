@@ -446,9 +446,9 @@ def test_pre_create_and_post_remove_scripts_must_be_regular_blobs_of_the_commit(
         "pre-create": "bin/pre.sh",
         "post-remove": "bin/post.sh",
     }
-    # only the lookup is done here: the blob's id, not its bytes (todo #130)
+    # the blob's id and its bytes (the pre-create copy and the saved post-remove copy)
     assert loaded.script_files["pre-create"].blob == w.g("rev-parse", f"{ok}:bin/pre.sh")
-    assert not hasattr(loaded.script_files["pre-create"], "data")
+    assert loaded.script_files["pre-create"].data == b"#!/bin/sh\n"
     for files in (
         {".worktree": d, "bin/post.sh": "x"},  # pre-create missing
         {".worktree": d, "bin/pre.sh": ("link", "post.sh"), "bin/post.sh": "x"},  # symlink
@@ -459,6 +459,21 @@ def test_pre_create_and_post_remove_scripts_must_be_regular_blobs_of_the_commit(
         with pytest.raises(SetupError) as exc:
             w.load(w.commit(files))
         assert exc.value.cause == "setup_declaration"
+
+
+def test_an_oversized_pre_remove_script_is_not_copied_and_not_refused(w: World) -> None:
+    d = {
+        "version": 1,
+        "scripts": {
+            "pre-create": {"run": ["bin/pre.sh"]},
+            "pre-remove": {"run": ["bin/big.sh"]},
+        },
+    }
+    ok = w.commit(
+        {".worktree": json.dumps(d), "bin/pre.sh": "#!/bin/sh\n", "bin/big.sh": "x" * (1 << 20 | 1)}
+    )
+    loaded = w.load(ok)
+    assert sorted(loaded.script_files) == ["pre-create"]
 
 
 def test_absolute_and_bare_script_commands_need_no_blob(w: World) -> None:

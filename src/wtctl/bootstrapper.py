@@ -1038,6 +1038,7 @@ class Outcome:
     nested: list[str]
     tracked_changes: list[str]
     copied: list[Copied]
+    script: Any = None  # what ``after_steps`` returned (the ``post-create`` script's result)
 
 
 _UNSTORABLE = ("unhashed:", "special:")
@@ -1057,6 +1058,7 @@ def run_bootstrap(
     on_tick: Callable[[], bool | None] | None = None,
     environ: Mapping[str, str] | None = None,
     setup_values: Sequence[Mapping[str, str]] = (),
+    after_steps: Callable[[Worktree], Any] | None = None,
 ) -> Outcome:
     """Bootstrap steps 1 to 5 on the worktree of ``record``.
 
@@ -1064,7 +1066,9 @@ def run_bootstrap(
     entries and the env files this run itself copied (a re-run never adopts other untracked
     files, which an agent may have written). ``setup_values`` are the ``{name, file, value}`` rows
     of the record's worktree setup reservation: ``copy_env`` leaves those files and their
-    competitors alone.
+    competitors alone. ``after_steps`` (the ``post-create`` setup script) runs with the open
+    worktree after the steps when none failed and before the second snapshot, so what it creates
+    is bootstrap-created too; its return value is ``Outcome.script``.
     """
     caller = os.environ if environ is None else environ
     env = step_env(
@@ -1106,6 +1110,7 @@ def run_bootstrap(
                 runner=runner,
                 on_tick=on_tick,
             )
+        script = after_steps(wt) if after_steps is not None and not failed else None
         after = take_snapshot(git, wt)
         for snap in (before, after):
             if snap.skipped:
@@ -1138,6 +1143,7 @@ def run_bootstrap(
         nested=nested,
         tracked_changes=tracked,
         copied=copied,
+        script=script,
     )
 
 
