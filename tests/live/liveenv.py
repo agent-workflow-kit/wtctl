@@ -48,7 +48,9 @@ class Forge:
 
 
 GITHUB = Forge("github", "github.com", "gh", "GH_CONFIG_DIR", "gh", DEFAULT_GITHUB_TOKEN_COMMAND)
-GITLAB = Forge("gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", DEFAULT_GITLAB_TOKEN_COMMAND)
+GITLAB = Forge(
+    "gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", DEFAULT_GITLAB_TOKEN_COMMAND
+)
 FORGES: dict[str, Forge] = {GITHUB.key: GITHUB, GITLAB.key: GITLAB}
 
 

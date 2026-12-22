@@ -516,8 +516,8 @@ def test_each_need_is_met_by_its_full_environment(need: str) -> None:
         (n, k)
         for n, env in sorted(FULL_ENVS.items())
         for k in sorted(env)
-        # gh has a default token command, so dropping the variable leaves the need met
-        if not (n == "github:token_command" and k == GITHUB.var("TOKEN_COMMAND"))
+        # both forges have a default token command, so dropping the variable leaves the need met
+        if not (n.endswith(":token_command") and k.endswith("_TOKEN_COMMAND"))
     ],
 )
 def test_each_need_fails_when_one_variable_is_dropped(need: str, dropped: str) -> None:
