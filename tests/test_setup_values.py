@@ -592,7 +592,8 @@ def test_values_are_unique_across_repos_for_one_state_database(
     left = "3001" if taken == "3002" else "3002"
     c = sqlite3.connect(w.db)
     c.execute(
-        "insert into setup_reservations values ('wt-zzzzzzzz','other','/o','{}','[]',1,0,'t')"
+        "insert into setup_reservations(record_id, repo, path, commands, main_names, scripts,"
+        " started, created) values ('wt-zzzzzzzz','other','/o','{}','[]',1,0,'t')"
     )
     c.execute("insert into setup_values values ('wt-zzzzzzzz','P','.env',?)", (left,))
     c.commit()

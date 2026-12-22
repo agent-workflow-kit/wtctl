@@ -18,8 +18,7 @@ from tests.schemacheck import validate
 from tests.test_bootstrap_cmd import pystep
 from tests.test_setup_create_validate import opt_in
 from tests.test_step_runner import wait_gone
-from wtctl import setupenv
-from wtctl.setupload import SetupError
+from wtctl.commands.create import Creator
 
 ENV = "# main\nPORT=3000\nDB_NAME='maindb'\nMAIN_ONLY_SECRET=hunter2-main\n"
 VARS = [
@@ -177,8 +176,11 @@ def test_a_failing_post_create_keeps_the_worktree_and_reports_the_script(
     assert "\x1b" not in err["message"]  # output is untrusted: only details.script carries it
     rec = err["details"]["record"]
     assert Path(rec["path"]).is_dir() and rec["state"] == "active"
-    assert err["details"]["teardown"] == {"state": "none", "results": []}  # TODO(#131)
-    assert w.count("setup_reservations") == 1  # started: kept
+    # no teardown script is declared: that counts as a successful teardown (#131)
+    assert err["details"]["teardown"] == {"state": "done", "results": []}
+    assert w.count("setup_reservations") == 1  # started: kept with its record
+    held = w.rows("SELECT setup_state, teardown FROM setup_reservations")[0]
+    assert (held["setup_state"], held["teardown"]) == ("failed", "done")
 
 
 def test_a_hung_post_create_times_out_and_is_reported(
@@ -293,7 +295,7 @@ def test_a_failing_pre_create_unwinds_and_reports_the_script(
     assert w.count("records") == 0 and w.g(["branch", "--list", "wt/*"]) == ""
     assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
     assert not any(w.root.rglob("*")) or all(p.is_dir() for p in w.root.rglob("*"))
-    assert w.count("setup_reservations") == 1  # started: kept (TODO(#131) teardown)
+    assert w.count("setup_reservations") == 0  # no teardown script: released (#131)
     # the private directory is gone
     assert list((state_dir(w) / "tmp").glob("s-*")) == []
 
@@ -429,14 +431,23 @@ def test_the_commits_script_files_are_saved_beside_the_reservation(
 def test_an_unstarted_reservation_that_is_released_takes_its_copies_with_it(
     w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    push_scripts(w, decl(**{"post-remove": script(DOWN)}), {DOWN: "#!/bin/sh\n"})
+    # a declaration with no variables writes no env file, so setup never starts
+    only_script = {"version": 1, "scripts": {"post-remove": script(DOWN)}}
+    push_scripts(w, only_script, {DOWN: "#!/bin/sh\n"})
 
-    def refuse(*a: Any, **k: Any) -> str:
-        raise SetupError("env file .env.local: nope", "env_file")
+    def late(self: Any, record: Any, plan: Any, rlease: Any) -> None:
+        raise self._unwind_added(
+            record,
+            rlease,
+            what="a later step failed",
+            details={"cause": "baseline_incomplete", "stage": "baseline"},
+            message=lambda text: text,
+            step="the baseline step",
+        )
 
-    monkeypatch.setattr(setupenv, "rewrite_values", refuse)
+    monkeypatch.setattr(Creator, "_baseline", late)
     r = w.create(capsys, "--name", "early")
-    assert r.code == 12 and w.count("setup_reservations") == 0
+    assert r.code == 12 and w.count("records") == 0 and w.count("setup_reservations") == 0
     assert not (state_dir(w) / "setup-scripts").exists() or not any(
         (state_dir(w) / "setup-scripts").iterdir()
     )

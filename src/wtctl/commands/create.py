@@ -12,7 +12,7 @@ import dataclasses
 import os
 import sqlite3
 import stat
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from typing import Any
 
 from .. import (
@@ -323,13 +323,18 @@ class Creator:
         try:
             self._save_script_copies(record, plan)  # with the reservation (step 12)
             self._pre_create_script(record, plan, rlease, lease)  # step 12a
-            self._add(plan, record, lease)
-        except BaseException:
+            self._add(plan, record, lease, rlease)
+        except BaseException as exc:
+            self._abort_state(record["id"], exc, rlease)
             rlease.release()
             raise
         lease.release()
         with rlease:
-            return self._finish(record, plan, decision_ids, rlease)
+            try:
+                return self._finish(record, plan, decision_ids, rlease)
+            except BaseException as exc:
+                self._abort_state(record["id"], exc, rlease)
+                raise
 
     # -- names (step 7) ----------------------------------------------------------------------
 
@@ -366,6 +371,13 @@ class Creator:
             # per-clone lease, wait for it, and plan again. Not in a dry run (it takes no lease).
             raise _WaitForCreator(rec["id"])
         if rec["state"] == "active":
+            reservation = self.state.reservation(rec["id"])
+            if reservation is not None and (
+                reservation["setup_state"] != "ok" or reservation["teardown"] != "none"
+            ):
+                # setup failed, was interrupted or never finished, or a teardown has run: never
+                # `reused`; the caller's refusal names the record (Create with setup, Retry)
+                return
             raise Reused(self.state.get_record(rec["id"]) or rec)
 
     def _worktree_base_dir(self) -> str:
@@ -1034,9 +1046,9 @@ class Creator:
         self, record: Record, plan: Plan, rlease: Lease, clone_lease_: Lease
     ) -> None:
         """Step 12a: ``pre-create`` runs under the per-clone lease and the record's. Nothing is on
-        disk yet, so a failure (or an interrupt) unwinds the record; setup is marked started, so
-        the reservation is kept. TODO(#131): the teardown of what the script may have made, and
-        releasing the reservation when it succeeds."""
+        disk yet, so a failure unwinds the record. The teardown runs for what the script may have
+        made (a failed script, not an interrupt or a crash: those keep the reservation, started,
+        for a human or reconcile); its success releases the reservation, its failure keeps it."""
         if self.scripts is None:
             return
         try:
@@ -1052,9 +1064,13 @@ class Creator:
                 "busy",
                 f"the lease on {record['id']} was lost during pre-create; nothing unwound",
             )
-        raise self._script_failed(
-            result, "pre-create", self._unwind(record, plan, None, {}), unwound=True
-        )
+        try:
+            td = self._teardown(record, rlease, clone_lease_, worktree=None)
+        except BaseException:  # an interrupt: the unwind still runs, the reservation is kept
+            self._unwind(record, plan, None, {}, None, rlease)
+            raise
+        notes = self._unwind(record, plan, None, {}, td, rlease)
+        raise self._script_failed(result, "pre-create", notes, unwound=True, teardown=td)
 
     def _script_failed(
         self,
@@ -1064,15 +1080,12 @@ class Creator:
         *,
         unwound: bool,
         record: dict[str, Any] | None = None,
+        teardown: setupcreate.TeardownOutcome | None = None,
     ) -> WtctlError:
         """``create_failed`` (``setup_failed``) for a script that failed. Its output is untrusted
         and travels only in ``details.script``."""
         where = f"; log: {result.log}" if result.log else ""
-        what = (
-            "nothing was created"
-            if unwound
-            else f"the worktree {self.path} was kept"  # TODO(#131): setup.state failed
-        )
+        what = "nothing was created" if unwound else f"the worktree {self.path} was kept"
         details: dict[str, Any] = {
             "cause": "setup_failed",
             "stage": stage,
@@ -1080,20 +1093,135 @@ class Creator:
         }
         if unwound:
             details["unwound"] = True
+            if teardown is not None and teardown.state != "none":
+                details["teardown"] = teardown.details()
         else:
-            # TODO(#131): the teardown of a failed create runs here; until then none ran
-            details.update({"record": record, "teardown": {"state": "none", "results": []}})
+            td = teardown or setupcreate.TeardownOutcome()
+            details.update({"record": record, "teardown": td.details()})
         err = WtctlError(
             "create_failed",
-            f"the {result.event} script failed ({result.reason()}); {what}{where}",
+            f"the {result.event} script failed ({result.reason()}); {what}{where}"
+            f"{self._teardown_note(teardown)}",
             details=details,
         )
         self._annotate(err, notes)
         return err
 
+    # -- the teardown of a failed create, and the setup state ---------------------------------
+
+    def _teardown(
+        self,
+        record: Mapping[str, Any],
+        rlease: Lease,
+        clone_lease_: Lease | None,
+        *,
+        worktree: Mapping[str, Any] | None,
+        events: tuple[str, ...] = ("pre-remove", "post-remove"),
+        out: setupcreate.TeardownOutcome | None = None,
+        final: bool = True,
+    ) -> setupcreate.TeardownOutcome | None:
+        """Run the teardown of a failed create while the record's lease is held (after a lost lease
+        another invocation owns the record: nothing runs, ``out`` is returned as it is). Nothing
+        runs for a repo that is not opted in, a record with scripts disabled or setup that never
+        started. A failure of wtctl itself while doing so is a failed teardown, never an error that
+        hides the original one; an interrupt is not caught."""
+        if self.scripts is None or rlease.lost:
+            return out
+        try:
+            return self.scripts.teardown(
+                record,
+                worktree=worktree,
+                on_tick=self._script_tick(rlease, clone_lease_),
+                events=events,
+                out=out,
+                final=final,
+            )
+        except Exception as exc:  # noqa: BLE001 - the create's own error is what the caller needs
+            failed = out or setupcreate.TeardownOutcome()
+            failed.state = "failed"
+            failed.problem = f"the teardown could not run ({type(exc).__name__})"
+            with contextlib.suppress(Exception):
+                held = self.state.reservation(record["id"])
+                self.state.set_teardown(
+                    record["id"],
+                    "failed",
+                    setupcreate.CreateScripts.merged_results(
+                        held["results"] if held else [], failed.results
+                    ),
+                )
+            return failed
+
+    @staticmethod
+    def _teardown_note(td: setupcreate.TeardownOutcome | None) -> str:
+        """The part of a message that reports a failed teardown (it never replaces the error)."""
+        if td is None or td.state != "failed":
+            return ""
+        return f"; the teardown failed: {td.problem}; the reservation is kept"
+
+    def _post_remove_declared(self, record_id: str) -> bool:
+        return self.scripts is not None and "post-remove" in (
+            self.scripts.teardown_events(record_id) or []
+        )
+
+    def _keep_failed_teardown(self, record_id: str, td: setupcreate.TeardownOutcome) -> None:
+        """Store a failed teardown, keeping the stored results of events."""
+        held = self.state.reservation(record_id)
+        self.state.set_teardown(
+            record_id,
+            "failed",
+            setupcreate.CreateScripts.merged_results(held["results"] if held else [], td.results),
+        )
+
+    def _release_after_unwind(
+        self, record_id: str, td: setupcreate.TeardownOutcome | None, rlease: Lease | None
+    ) -> None:
+        """The record was deleted by a failed create: its reservation is released only when
+        nothing can still be using the values, that is the scripts are disabled or the teardown
+        succeeded and the record lease is still held. A started one whose teardown failed, was
+        refused or never ran (an interrupt, a lost lease) stays until a human releases it
+        (TODO(#133): ``release``)."""
+        try:
+            held = self.state.reservation(record_id)
+            if (
+                held is not None
+                and not (rlease is not None and rlease.lost)
+                and (not held["scripts"] or (td is not None and td.state == "done"))
+            ):
+                self.state.release_reservation(record_id)
+            self._drop_script_copies(record_id)
+        except Exception:  # noqa: BLE001 - what is left is reported by reconcile
+            pass
+
+    def _abort_state(self, record_id: str, exc: BaseException, rlease: Lease) -> None:
+        """A create that ends in an error before ``setup.state`` was settled: ``interrupted`` for
+        an interrupt, ``failed`` for any other error (never turned back, never over ``ok``). After
+        a lost lease another invocation owns the record and nothing is written."""
+        if self.setup is None or rlease.lost:
+            return
+        state = "failed" if isinstance(exc, Exception) else "interrupted"
+        with contextlib.suppress(Exception):
+            self.state.set_setup_state(record_id, state, only_from=("pending",))
+
+    def _teardown_error(
+        self, err: BaseException, td: setupcreate.TeardownOutcome | None, stage: str | None
+    ) -> None:
+        """Put the teardown on an error that is about to be raised: in ``details`` for a
+        ``create_failed`` (with the stage), always in the message when it failed."""
+        if not isinstance(err, WtctlError):
+            return
+        if td is not None and td.state != "none" and err.code in ("create_failed", "internal"):
+            details = err.fields.setdefault("details", {})
+            details.setdefault("teardown", td.details())
+            if stage is not None:
+                details.setdefault("stage", stage)
+        note = self._teardown_note(td)
+        if note:
+            err.message += note
+            err.args = (err.message,)
+
     # -- adding the worktree (step 13) -------------------------------------------------------
 
-    def _add(self, plan: Plan, record: Record, lease: Lease) -> None:
+    def _add(self, plan: Plan, record: Record, lease: Lease, rlease: Lease) -> None:
         git, common = self.wgit, self.res.common_dir
         created: list[str] = []  # [start] once the branch ref is known to be ours
         written: dict[str, worktrees.UpstreamKey] = {}
@@ -1170,7 +1298,17 @@ class Creator:
                 if kept is exc:
                     raise
                 raise kept from exc
-            notes = self._unwind(record, plan, created[0] if created else None, written)
+            # nothing is on disk: an interrupt or a crash runs no teardown and keeps the
+            # reservation; any other failure tears down what the pre-create script may have made
+            td = None
+            try:
+                if isinstance(exc, Exception):
+                    td = self._teardown(record, rlease, lease, worktree=None)
+            except BaseException:  # an interrupt in the teardown: the unwind still runs
+                self._unwind(record, plan, created[0] if created else None, written, None, rlease)
+                raise
+            notes = self._unwind(record, plan, created[0] if created else None, written, td, rlease)
+            self._teardown_error(exc, td, "worktree-add")
             self._annotate(exc, notes)
             raise
 
@@ -1326,9 +1464,12 @@ class Creator:
         plan: Plan,
         created_sha: str | None,
         written: dict[str, worktrees.UpstreamKey],
+        td: setupcreate.TeardownOutcome | None = None,
+        rlease: Lease | None = None,
     ) -> list[str]:
         """A failed create (nothing was added to disk) leaves no branch this call created, no
-        upstream key it wrote and no record. Returns what could not be undone."""
+        upstream key it wrote and no record. Returns what could not be undone. ``td`` is the
+        teardown that ran (it decides whether the reservation is released)."""
         common = self.res.common_dir
         notes: list[str] = []
         if plan.created_branch and plan.branch and created_sha:
@@ -1345,14 +1486,16 @@ class Creator:
                 notes += worktrees.remove_upstream(self.git, common, plan.branch, written)
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"the upstream of {plan.branch} was left ({exc})")
+        if rlease is not None and rlease.lost:
+            # another invocation may own the record now: leave it `creating` for reconcile
+            return notes
         try:
-            # a reservation is released only while setup never started (the env files mark it
-            # started right before the first write; scripts do the same, TODO(#130)); a started one
-            # is kept for teardown (TODO(#131)). The release is in the delete's transaction
-            self.state.delete_record(
+            # a reservation of a setup that never started is released in the delete's transaction;
+            # a started one only after a successful teardown (_release_after_unwind)
+            if self.state.delete_record(
                 record["id"], expected="creating", release_unstarted=bool(self.setup)
-            )
-            self._drop_script_copies(record["id"])
+            ):
+                self._release_after_unwind(record["id"], td, rlease)
         except Exception as exc:  # noqa: BLE001
             notes.append(f"record {record['id']} was left `creating` ({exc})")
         return notes
@@ -1461,7 +1604,7 @@ class Creator:
             record,
             rlease,
             what="the repo-config baseline could not be computed in full",
-            details={"cause": "baseline_incomplete", "positions": shown},
+            details={"cause": "baseline_incomplete", "positions": shown, "stage": "baseline"},
             message=lambda text: unwind.incomplete_message(text, shown, total=total),
             step="the baseline step",
         )
@@ -1482,23 +1625,24 @@ class Creator:
             rlease,
             what="the branch moved after its setup declaration was read: the worktree does not "
             "start at the commit that was checked",
-            details={"cause": setupload.CAUSE_DECLARATION},
+            details={"cause": setupload.CAUSE_DECLARATION, "stage": "worktree-add"},
             message=lambda text: text,
             step="the setup check",
         )
 
-    def _write_setup_env(self, record: Record, rlease: Lease) -> None:
+    def _write_setup_env(self, record: Record, rlease: Lease) -> str | None:
         """Create order step 13a: write the worktree's env files with the reserved values. Setup is
-        marked started immediately before the first write (a reservation that was never started is
-        released by an unwind; a started one is kept for teardown). Any failure unwinds what this
-        create made (the env files are exempt from the content check by their exact path)."""
+        marked started immediately before the first write, and env-ready once every file is
+        written. A failure does not unwind: the worktree is kept with ``setup.state: failed`` (the
+        failure table), the teardown runs and the create reports ``setup_failed``; this returns
+        what went wrong (no value, no path of the main checkout beyond the setup messages), or
+        None. A lost lease raises ``busy`` and settles nothing."""
         if self.setup is None:
-            return
+            return None
         reservation = self.state.reservation(record["id"])
         assert reservation is not None and self.main_env is not None
         current = self.state.get_record(record["id"])
         assert current is not None
-        why: str | None = None
         try:
             if rlease.lost:
                 raise WtctlError("busy", f"the lease on {record['id']} was lost before env files")
@@ -1512,19 +1656,14 @@ class Creator:
                     main_values=self.main_env.values,
                     mark_started=lambda: self.state.mark_setup_started(record["id"]),
                 )
-            return
+            self.state.mark_env_ready(record["id"])
+            return None
         except setupload.SetupError as exc:
             why = exc.message
         except (fsafe.FsafeError, OSError) as exc:
             why = f"an env file could not be written ({getattr(exc, 'kind', None) or exc})"
-        raise self._unwind_added(
-            record,
-            rlease,
-            what=f"the worktree's env files could not be written: {why}",
-            details={"cause": "setup_failed", "stage": "env-files"},
-            message=lambda text: text,
-            step="the env files",
-        )
+        self.state.set_setup_state(record["id"], "failed", only_from=("pending",))
+        return why
 
     def _unwind_added(
         self,
@@ -1545,23 +1684,54 @@ class Creator:
             )
         current = self.state.get_record(record["id"])
         assert current is not None
-        out = unwind.unwind_worktree(
-            self.ctx,
-            self.git,
-            dict(current),
-            lease_wait=self.config.lease_wait_s,
-            branch_sha=self._created[0] if self._created else None,
-            written=self._written,
+        # the teardown runs around the unwind: pre-remove while the worktree still exists (a
+        # failure keeps it: what the script failed to stop may be using it), post-remove once it
+        # is gone (never while it is kept)
+        td = self._teardown(
+            current, rlease, None, worktree=current, events=("pre-remove",), final=False
         )
+        if td is not None and td.state == "failed":
+            out = unwind.Outcome(unwind.REFUSED, "the teardown failed")
+        else:
+            out = unwind.unwind_worktree(
+                self.ctx,
+                self.git,
+                dict(current),
+                lease_wait=self.config.lease_wait_s,
+                branch_sha=self._created[0] if self._created else None,
+                written=self._written,
+            )
+            if td is not None and td.state != "none":
+                if out.done and rlease.lost and self._post_remove_declared(record["id"]):
+                    # the lease was lost while the worktree was unwound: post-remove must not run
+                    # now, and the teardown is not done (the reservation is kept)
+                    td.state = "failed"
+                    td.problem = "post-remove was not run: the record lease was lost"
+                    self._keep_failed_teardown(record["id"], td)
+                elif out.done:
+                    td = self._teardown(
+                        current, rlease, None, worktree=None, events=("post-remove",), out=td
+                    )
+                else:
+                    td.state = "failed"
+                    td.problem = "post-remove was not run: the worktree could not be removed"
+                    self._keep_failed_teardown(record["id"], td)
         details = {**details, "unwound": out.done}
+        if td is not None and td.state != "none":
+            details["teardown"] = td.details()
         notes = list(out.notes)
-        if out.done:
+        if out.done and rlease.lost:
+            # another invocation may own the record now: leave it `creating` for reconcile
+            notes.append(f"record {record['id']} was left `creating` (the record lease was lost)")
+            msg = message(f"{what}; the worktree and what this create made were removed")
+        elif out.done:
             try:
-                if not self.state.delete_record(
+                if self.state.delete_record(
                     record["id"], expected="creating", release_unstarted=bool(self.setup)
                 ):
+                    self._release_after_unwind(record["id"], td, rlease)
+                else:
                     notes.append(f"record {record['id']} was not `creating` any more")
-                self._drop_script_copies(record["id"])
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"record {record['id']} was left `creating` ({exc})")
             msg = message(f"{what}; the worktree and what this create made were removed")
@@ -1590,6 +1760,7 @@ class Creator:
                     "this unwind caused)"
                 )
             msg = message(f"{what}; {kept} and {settled}; {finish}")
+        msg += self._teardown_note(td)
         err = WtctlError("create_failed", msg, details=details)
         self._annotate(err, notes)
         return err
@@ -1600,13 +1771,12 @@ class Creator:
             self.settings.bootstrap.steps and self.settings.bootstrap.auto and not o.no_bootstrap
         )
         self._check_setup_start(record, plan, rlease)
-        self._write_setup_env(record, rlease)
-        # TODO(#131): teardown on a setup failure, and the record's setup state. Also: a failed
-        # env write unwinds the worktree (documented deviation) instead of keeping it with
-        # setup.state failed, and the started reservation it keeps can have no file written
-        # (mark_started runs before the first destination is created).
+        env_failure = self._write_setup_env(record, rlease)
         outcome: bootstrapper.Outcome | None = None
-        if o.copy_env or run_the_steps or self._will_run_post_create(record):
+        # a failed env write skips the bootstrap steps and post-create (the worktree is kept)
+        if env_failure is None and (
+            o.copy_env or run_the_steps or self._will_run_post_create(record)
+        ):
             outcome = self._bootstrap(record, plan, rlease, run_the_steps)
         baseline = self._baseline(record, plan, rlease)
         try:
@@ -1620,10 +1790,38 @@ class Creator:
         except WtctlError as exc:
             if exc.code != "busy":
                 raise
-            # no other actor changes a record whose lease is held: a lost compare-and-set is a bug
-            raise WtctlError(
-                "internal", f"record {record['id']} changed while create held its lease"
-            ) from None
+            # no other actor changes a record whose lease is held: a lost compare-and-set is a bug.
+            # Activation failed: setup.state failed, and the teardown runs unless the lease is lost
+            if not rlease.lost:
+                self.state.set_setup_state(record["id"], "failed", only_from=("pending",))
+            current = self.state.get_record(record["id"])
+            td = self._teardown(current, rlease, None, worktree=current) if current else None
+            details: dict[str, Any] = {"stage": "activation"}
+            if current is not None:
+                details["record"] = record_object(
+                    current, self.state.bootstrap_summary(record["id"])
+                )
+            err = WtctlError(
+                "internal",
+                f"record {record['id']} changed while create held its lease",
+                details=details,
+            )
+            self._teardown_error(err, td, "activation")
+            raise err from None
+        stage: str | None = None
+        if env_failure is not None:
+            stage = "env-files"
+        elif outcome is not None and outcome.script is not None and not outcome.script.ok:
+            stage = "post-create"
+        elif outcome is not None and outcome.failed_step is not None:
+            stage = "bootstrap"
+        td: setupcreate.TeardownOutcome | None = None
+        if self.setup is not None:
+            if stage is None:
+                self.state.set_setup_state(active["id"], "ok", only_from=("pending",))
+            else:
+                self.state.set_setup_state(active["id"], "failed", only_from=("pending",))
+                td = self._teardown(active, rlease, None, worktree=active)
         summary = self.state.bootstrap_summary(active["id"])
         boot = {**summary, "tracked_changes": outcome.tracked_changes if outcome else []}
         out = record_object(active, summary)
@@ -1659,21 +1857,41 @@ class Creator:
             reused=False,
             human=f"created {active['name']} on {active['branch'] or 'a detached HEAD'}",
         )
-        if outcome is not None and outcome.script is not None and not outcome.script.ok:
-            # TODO(#131): teardown, and the record's setup state `failed`. The worktree is kept
-            # and the record is `active`; the global post-create hooks have run
+        # the worktree is kept and the record is `active`; the global post-create hooks have run
+        if env_failure is not None:
+            failed = WtctlError(
+                "create_failed",
+                f"the worktree's env files could not be written: {env_failure}; the worktree "
+                f"{active['path']} was kept",
+                details={
+                    "cause": "setup_failed",
+                    "stage": "env-files",
+                    "record": out,
+                    "teardown": (td or setupcreate.TeardownOutcome()).details(),
+                },
+            )
+            self._teardown_error(failed, td, None)
+            failed.stdout_text = active["path"]
+            raise failed
+        if stage == "post-create":
+            assert outcome is not None and outcome.script is not None
             failed = self._script_failed(
-                outcome.script, "post-create", [], unwound=False, record=out
+                outcome.script, "post-create", [], unwound=False, record=out, teardown=td
             )
             failed.stdout_text = active["path"]
             raise failed
-        if outcome is not None and outcome.failed_step is not None:
+        if stage == "bootstrap":
+            assert outcome is not None
             n = len(outcome.steps)
             err = WtctlError(
                 "bootstrap_failed",
                 f"bootstrap step {n} failed; the worktree {active['path']} was kept",
                 details=bootstrap_failed_details(out, outcome.failed_step, self.warnings),
             )
+            self._teardown_error(err, td, None)
+            if td is not None:
+                err.fields["details"]["stage"] = "bootstrap"
+                err.fields["details"]["teardown"] = td.details()
             err.stdout_text = active["path"]
             raise err
         return result

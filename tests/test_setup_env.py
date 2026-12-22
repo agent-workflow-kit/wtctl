@@ -14,7 +14,7 @@ import pytest
 from tests.createlib import CW
 from tests.removallib import RW
 from tests.schemacheck import validate
-from tests.test_setup_create_validate import assert_nothing_left, cause, opt_in, push_files
+from tests.test_setup_create_validate import cause, opt_in, push_files
 from wtctl import fsafe, setupenv
 from wtctl.commands.create import Creator
 from wtctl.setupload import SetupError
@@ -367,7 +367,7 @@ def test_two_worktrees_get_different_values(w: CW, capsys: pytest.CaptureFixture
     assert ta != tb
 
 
-def test_a_failure_before_the_first_write_releases_the_reservation_and_leaves_nothing(
+def test_a_failure_before_the_first_write_keeps_the_worktree_with_setup_failed(
     w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def refuse(*a: Any, **k: Any) -> str:
@@ -377,13 +377,17 @@ def test_a_failure_before_the_first_write_releases_the_reservation_and_leaves_no
     r = w.create(capsys, "--name", "bad")
     assert r.code == 12 and cause(r) == "setup_failed"
     validate("wtctl/cli/error.json", r.json())
-    assert r.json()["error"]["details"]["stage"] == "env-files"
-    assert r.json()["error"]["details"]["unwound"] is True
-    assert_nothing_left(w)
-    assert w.count("setup_reservations") == 0 and w.count("setup_values") == 0
+    d = r.json()["error"]["details"]
+    assert d["stage"] == "env-files" and "unwound" not in d
+    # the worktree is kept, `active`, with setup.state failed; nothing was started, so no teardown
+    assert d["teardown"] == {"state": "none", "results": []}
+    assert Path(d["record"]["path"]).is_dir() and d["record"]["state"] == "active"
+    held = w.rows("SELECT started, setup_state, teardown, env_ready FROM setup_reservations")
+    assert [tuple(x) for x in held] == [(0, "failed", "none", 0)]
+    assert not (Path(d["record"]["path"]) / ".env.local").exists()
 
 
-def test_a_failure_after_setup_started_removes_the_worktree_and_keeps_the_reservation(
+def test_a_failure_after_setup_started_keeps_the_worktree_and_the_reservation(
     w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def boom(*a: Any, **k: Any) -> None:
@@ -393,10 +397,13 @@ def test_a_failure_after_setup_started_removes_the_worktree_and_keeps_the_reserv
     r = w.create(capsys, "--name", "late")
     assert r.code == 12 and cause(r) == "setup_failed", r.out
     validate("wtctl/cli/error.json", r.json())
-    assert w.count("records") == 0
-    assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
-    assert w.count("setup_reservations") == 1  # started: kept for teardown (#131)
-    assert w.rows("SELECT started FROM setup_reservations")[0]["started"] == 1
+    d = r.json()["error"]["details"]
+    assert d["stage"] == "env-files" and d["record"]["state"] == "active"
+    assert w.count("records") == 1
+    assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 2
+    # started with no file written; no teardown script is declared: done, kept with its record
+    held = w.rows("SELECT started, setup_state, teardown, env_ready FROM setup_reservations")
+    assert [tuple(x) for x in held] == [(1, "failed", "done", 0)]
 
 
 def test_a_main_file_that_changed_during_create_fails_it_before_writing(
@@ -415,8 +422,12 @@ def test_a_main_file_that_changed_during_create_fails_it_before_writing(
     monkeypatch.setattr(setupenv, "read_env_file_mode", changed)
     r = w.create(capsys, "--name", "race")
     assert r.code == 12 and cause(r) == "setup_failed"
-    assert_nothing_left(w)
-    assert w.count("setup_reservations") == 0
+    # nothing was written and nothing started; the worktree is kept with setup.state failed
+    d = r.json()["error"]["details"]
+    assert d["stage"] == "env-files" and d["record"]["state"] == "active"
+    assert not (Path(d["record"]["path"]) / ".env.local").exists()
+    held = w.rows("SELECT started, setup_state FROM setup_reservations")
+    assert [tuple(x) for x in held] == [(0, "failed")]
 
 
 def test_copy_env_never_copies_a_listed_file_or_one_that_assigns_a_listed_name(
@@ -564,8 +575,8 @@ def test_a_failure_after_the_env_files_were_written_unwinds_and_keeps_the_reserv
     assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
     assert w.g(["branch", "--list", "wt/*"]) == ""
     assert not [p for p in w.root.rglob(".env.local") if p != main]
-    assert w.count("setup_reservations") == 1
-    assert w.rows("SELECT started FROM setup_reservations")[0]["started"] == 1
+    # no teardown script is declared: the teardown is done, so the reservation is released (#131)
+    assert w.count("setup_reservations") == 0 and w.count("setup_values") == 0
     assert (main.read_bytes(), main.stat().st_mtime_ns) == before
 
 
