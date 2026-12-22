@@ -170,6 +170,16 @@ def test_lock_file_that_is_a_directory_or_fifo_still_locks(w: RW, capsys) -> Non
     assert w.st(capsys)["reason"] == "locked"
     (w.admin / "locked").rmdir()
     os.mkfifo(w.admin / "locked")
+    # Newer git opens a `locked` file to read its reason, so `git worktree list` blocks on a fifo
+    # until the caller's 60 s limit; wtctl itself never opens it. Cap the limit (the outcome is the
+    # same, only the wait shrinks).
+    from wtctl.gateway import run_git
+
+    def capped(argv, **kw):  # noqa: ANN001, ANN003, ANN202
+        kw["timeout"] = min(kw.get("timeout") or 3, 3)
+        return run_git(argv, **kw)
+
+    w.git_runner = capped
     assert w.st(capsys)["reason"] == "locked"  # never opened: no hang
 
 
