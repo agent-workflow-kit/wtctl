@@ -30,8 +30,6 @@ LOCAL_REPO = "local/proj"
 
 pytestmark = pytest.mark.bench
 
-REPEATS = int(os.environ.get("BENCH_SMALL_REPEATS", "5"))
-FILES = int(os.environ.get("BENCH_SMALL_FILES", "500"))
 ACTOR = "auto:bench"
 
 DECL = {
@@ -45,10 +43,22 @@ DECL = {
 SCRIPT = "#!/bin/sh\nexit 0\n"
 
 
-class Small:
-    """One small repository (``FILES`` tracked files, one commit) in remote or local mode."""
+def _knob(name: str, default: int, minimum: int) -> int:
+    """Read an integer knob from the environment when the test runs, not at import time."""
+    raw = os.environ.get(name, str(default))
+    try:
+        value = int(raw)
+    except ValueError:
+        value = minimum - 1
+    if value < minimum:
+        pytest.fail(f"{name} must be an integer >= {minimum}, got {raw!r}")
+    return value
 
-    def __init__(self, base: Path, *, local: bool, setup: bool) -> None:
+
+class Small:
+    """One small repository (``files`` tracked files, one commit) in remote or local mode."""
+
+    def __init__(self, base: Path, *, local: bool, setup: bool, files: int) -> None:
         self.base = base
         self.repo_id = LOCAL_REPO if local else REPO
         self.home = base / "home"
@@ -70,7 +80,7 @@ class Small:
         }
         self.home.mkdir(parents=True)
         self.git(base, "init", "-q", "-b", "main", str(self.clone))
-        for i in range(FILES):
+        for i in range(files):
             f = self.clone / f"d{i % 25}" / f"f{i}.txt"
             f.parent.mkdir(exist_ok=True)
             f.write_text(f"file {i}\n")
@@ -132,6 +142,7 @@ class Small:
         wall = time.monotonic() - start
         assert r.returncode == 0, (argv, r.stdout, r.stderr)
         calls = parse_git_log(self.gitlog.read_text(errors="replace"))
+        assert calls, "git wrapper log is empty"
         return wall, calls, json.loads(r.stdout)
 
 
@@ -145,6 +156,8 @@ def _cases() -> list[tuple[str, bool, bool]]:
 
 
 def test_small_repository_timings(tmp_path: Path) -> None:
+    repeats = _knob("BENCH_SMALL_REPEATS", 5, 1)
+    files = _knob("BENCH_SMALL_FILES", 500, 1)
     load = os.getloadavg()
     rows: list[str] = []
     hot: dict[str, collections.Counter[str]] = {}
@@ -154,10 +167,10 @@ def test_small_repository_timings(tmp_path: Path) -> None:
     )
     startup = time.monotonic() - t
     for name, local, setup in _cases():
-        w = Small(tmp_path / name.replace(" + ", "-"), local=local, setup=setup)
+        w = Small(tmp_path / name.replace(" + ", "-"), local=local, setup=setup, files=files)
         creates: list[tuple[float, list[tuple[float, str]]]] = []
         removes: list[tuple[float, list[tuple[float, str]]]] = []
-        for _ in range(REPEATS):
+        for _ in range(repeats):
             wall, calls, data = w.run("create", "--repo", w.repo_id, "--holder", "b")
             creates.append((wall, calls))
             rid = data["record"]["id"]
@@ -174,7 +187,7 @@ def test_small_repository_timings(tmp_path: Path) -> None:
             hot[f"{op} ({name})"] = collections.Counter(c[1] for c in series[-1][1])
     print(f"\nload average before: {load[0]:.2f} {load[1]:.2f} {load[2]:.2f}; "
           f"after: {' '.join(f'{x:.2f}' for x in os.getloadavg())}; "
-          f"cpus {os.cpu_count()}; files {FILES}; runs {REPEATS}; "
+          f"cpus {os.cpu_count()}; files {files}; runs {repeats}; "
           f"python -m wtctl --help: {startup:.2f} s")  # fmt: skip
     print("| Operation | Case | Median (s) | Max (s) | Git processes (median) | Git time (s) |")
     print("| --- | --- | --- | --- | --- | --- |")
