@@ -57,7 +57,10 @@ def _knob(name: str, default: int, minimum: int) -> int:
 
 
 class Small:
-    """One small repository (``files`` tracked files, one commit) in remote or local mode."""
+    """One small repository (``files`` tracked files, one commit) in remote or local mode.
+
+    ``populate``, when given, fills the clone itself and overrides ``files`` (which is then
+    ignored; callers may keep passing it)."""
 
     def __init__(
         self,
@@ -134,7 +137,7 @@ class Small:
 
     def git(self, cwd: Path, *args: str) -> None:
         subprocess.run(
-            ["git", *args], cwd=cwd, env=self.git_env, check=True, capture_output=True, timeout=60
+            ["git", *args], cwd=cwd, env=self.git_env, check=True, capture_output=True, timeout=600
         )
 
     def run(self, *argv: str) -> tuple[float, list[tuple[float, str]], dict[str, Any]]:
