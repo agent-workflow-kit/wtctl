@@ -567,3 +567,15 @@ def test_a_failure_after_the_env_files_were_written_unwinds_and_keeps_the_reserv
     assert w.count("setup_reservations") == 1
     assert w.rows("SELECT started FROM setup_reservations")[0]["started"] == 1
     assert (main.read_bytes(), main.stat().st_mtime_ns) == before
+
+
+def test_in_local_mode_the_env_file_is_exempt_and_never_listed_for_deletion(
+    rwld: RW, capsys: pytest.CaptureFixture[str]
+) -> None:
+    rwld.g(["pull", "-q", "--ff-only", str(rwld.remote), "main"])  # the local base has the commit
+    rwld.repo_cfg["local_mode"] = True
+    rwld.start_built(capsys, bootstrap=False)
+    (rwld.wt / "other.secret").write_text("k")
+    d = rwld.st(capsys)
+    assert d["checks"]["ignored"]["status"] == "pass"
+    assert d["ignored_deletions"] == {"count": 1, "paths": ["other.secret"]}
