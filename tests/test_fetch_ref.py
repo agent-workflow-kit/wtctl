@@ -366,8 +366,8 @@ def test_an_explicit_443_is_dropped_from_the_url(w: FW) -> None:
     assert fetchref.validate_from_url("https://fork.example.net:443/a/b") == (
         "https://fork.example.net/a/b.git"
     )
-    assert fetchref.validate_from_url("https://fork.example.net:8443/a/b").startswith(
-        "https://fork.example.net:8443/"
+    assert fetchref.validate_from_url("https://fork.example.net:8443/a/b") == (
+        "https://fork.example.net:8443/a/b.git"
     )
     w.runner.mapping["https://fork.example.net/alice/repo.git"] = str(w.fork)
     data = w.got("refs/heads/pr-branch", url="https://fork.example.net:443/alice/repo.git")
