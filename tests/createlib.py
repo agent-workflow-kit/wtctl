@@ -12,9 +12,11 @@ from typing import Any
 import pytest
 
 from tests.helpers import Run, run_cli
+from tests.tplcache import copy_template
 from tests.vectorlib import plain_git
 
 REPO = "example.test/org/repo"
+_TEMPLATE_SHAS: dict[str, str] = {}
 
 
 class CW:
@@ -46,6 +48,19 @@ class CW:
     def build(self) -> CW:
         """Remote with main (c1..c3) and ``feature/remote-only``; a clone with main and the local
         branch ``local-b`` (and its own ``refs/remotes``, which create never reads or writes)."""
+
+        # Built once per process and copied (see tests/tplcache.py); `_build_fresh` is the recipe.
+        def make(tree: Path, home: Path) -> None:
+            fresh = CW(tree, home)
+            fresh._build_fresh()
+            _TEMPLATE_SHAS.update(fresh.shas)
+
+        copy_template("cw", make, self.tmp)
+        self.shas.update(_TEMPLATE_SHAS)
+        self.repo_cfg = {"clone": str(self.clone), "clone_url": str(self.remote)}
+        return self
+
+    def _build_fresh(self) -> CW:
         self.work.mkdir()
         self.g(["init", "-q", "-b", "main"], self.work)
         self.shas["c1"] = self.commit("c1", self.work)

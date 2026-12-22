@@ -770,7 +770,9 @@ def test_make_live_exists_and_verify_does_not_run_it() -> None:
     verify = next(ln for ln in mk.splitlines() if ln.startswith("verify:"))
     assert "live" not in verify
     recipe = re.search(r"^test:\n\t(.*)$", mk, re.M)
-    assert recipe and recipe.group(1) == "uv run pytest"
+    # the default run is plain pytest (xdist workers and a durations report are allowed), never live
+    assert recipe and recipe.group(1).startswith("uv run pytest")
+    assert "live" not in recipe.group(1) and "-m " not in recipe.group(1)
     assert "never run in CI" in mk
 
 
