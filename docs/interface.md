@@ -1051,12 +1051,12 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
   | 10 | `not_found` | unknown record, path or clone |
   | 11, 13 | `vetoed`, `escalated`, `confirmation_required` | a hook said no, or a person must decide |
   | 12 | `busy`, `remote_mismatch`, `ref_not_found`, `create_failed` | retry later (`busy`), or a person fixes the repo or config |
-  | 21 | `ambiguous` | the selector matches several records (`candidates`): name one by id |
   | 20 | `unpushed` | in [local mode](#local-removal): not contained in the local base (merge it with git, or tag an abandoned commit), reason `unpushed` with detail `base_unavailable` (the base branch is missing: deleted, or a stacked parent that was deleted; `unset` appears only for a local-mode repo that has a remote) |
   | 20 | `in_use`, `held`, `dirty`, `locked`, `unlinked` | wait, release the holder, commit or clean, or a person looks |
   | 20 | `not_owned` | a record wtctl did not create (adopted): a hook cannot remove it or bootstrap it; a person does |
   | 20 | `path_exists` | `create --name` names a directory that exists: retry with another name |
   | 20 | `repo_config_changed` | only a person clears it: review the changed hooks or config, then `baseline accept` |
+  | 21 | `ambiguous` | the selector matches several records (`candidates`): name one by id |
   | 1 | `partial` | a removal stopped part-way (for example the base moved while the tree was deleted); the record is `partial` and only a person finishes it (`remove`, human actor) after securing the commit named in `last_error`; a retry by an `auto` actor exits 13 `confirmation_required` (`--force` exits 2) |
 
   In local mode a successful `remove`, `remove --dry-run` and `status` also carry `ignored_deletions`: ignored files are deleted without a refusal, so a caller that cares about them reads the list from `status` first.
