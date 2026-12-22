@@ -152,6 +152,7 @@ def test_create_commit_merge_remove_with_the_refusals_a_hook_must_expect(w: E2E)
 
     # --force is human-only
     w.refused(2, "remove", rec["id"], "--holder", "hook-1", "--yes", "--force")
+    w.refused(2, "remove", rec["id"], "--holder", "hook-1", "--yes", "--skip-teardown")
 
     # --merged-head is not accepted in local mode: only containment permits removal
     w.refused(2, "remove", rec["id"], "--holder", "hook-1", "--yes", "--merged-head", work)
@@ -338,3 +339,25 @@ def test_a_busy_record_lease_is_exit_12_after_lease_wait(w: E2E) -> None:
     # the holder is gone: the stale lease is taken over and the removal goes through
     out = w.ok("remove", rec["id"], "--yes", schema="wtctl/cli/remove.json")
     assert out["record"]["state"] == "removed"
+
+
+def test_a_failing_teardown_script_is_a_teardown_refusal_and_a_retry_succeeds(w: E2E) -> None:
+    marker = w.tmp / "stopped"
+    sh = "/bin/sh"
+    w.repo_cfg["setup"] = {
+        "declaration": {
+            "version": 1,
+            "scripts": {
+                "post-create": {"run": ["/bin/true"]},  # setup has started
+                "pre-remove": {"run": [sh, "-c", f"test -e {marker}"]},
+            },
+        }
+    }
+    rec = w.ok("create", "--repo", REPO, "--name", "td", schema="wtctl/cli/create.json")["record"]
+    wt = Path(rec["path"])
+    err = w.refused(20, "remove", rec["id"], "--yes")
+    assert err["reason"] == "teardown" and err["details"]["cause"] == "script_failed"
+    assert wt.is_dir() and w.refused(2, "remove", rec["id"], "--yes", "--skip-teardown")
+    marker.write_text("x")  # what the script waits for: the dev server is stopped
+    out = w.ok("remove", rec["id"], "--yes", schema="wtctl/cli/remove.json")
+    assert out["record"]["state"] == "removed" and not wt.exists()

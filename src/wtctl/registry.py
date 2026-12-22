@@ -21,7 +21,11 @@ Handler = Callable[[Context], Result]
 HumanOnly = bool | Callable[[argparse.Namespace], bool]
 
 # Flags only a human actor may use (dest -> flag); using one otherwise exits 2.
-HUMAN_ONLY_FLAGS = {"force": "--force", "override_escalation": "--override-escalation"}
+HUMAN_ONLY_FLAGS = {
+    "force": "--force",
+    "override_escalation": "--override-escalation",
+    "skip_teardown": "--skip-teardown",
+}
 
 
 @dataclass(frozen=True)
@@ -114,6 +118,11 @@ def _remove(p: argparse.ArgumentParser) -> None:
         "--wait-idle",
         metavar="DURATION",
         help="first wait, at most 10m, for processes to leave the directory",
+    )
+    p.add_argument(
+        "--skip-teardown",
+        action="store_true",
+        help="run no setup script and keep the reserved values (human only)",
     )
     _hook(p)
     _override_escalation(p)

@@ -16,10 +16,10 @@ module is the mechanism and nothing else:
   the worktree or the commit, never from the main checkout.
 * :func:`read_worktree_script` reads a script of a worktree through a no-follow chain.
 
-Seams: the teardown of a failed create runs in setupcreate (#131); TODO(#132)
-the remove order that calls these for ``pre-remove`` and ``post-remove`` and the ``teardown``
-checks; TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`); TODO(#134) ``show`` and
-``status`` reporting of the results.
+Seams: the teardown of a failed create runs in setupcreate (#131), that of ``remove``
+(``pre-remove`` and ``post-remove``, the ``teardown`` checks) in removal_teardown (#132);
+TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`); TODO(#134) ``show`` and ``status``
+reporting of the results.
 """
 
 from __future__ import annotations
@@ -51,9 +51,13 @@ SAFE_PATH = "/usr/local/bin:/usr/bin:/bin"  # when the caller has no absolute PA
 class ScriptRefused(Exception):
     """A script file cannot be used: not found, a symlink, not a regular file, too large."""
 
-    def __init__(self, message: str) -> None:
+    def __init__(self, message: str, kind: str | None = None) -> None:
         super().__init__(message)
         self.message = message
+        # what was wrong, for callers that decide on it: an fsafe kind (``missing``, ``symlink``,
+        # ``not_regular``, ...), ``name``, ``oversize``, ``unreadable``, ``no_command``,
+        # ``changed``; never matched on ``message``
+        self.kind = kind
 
 
 @dataclass(frozen=True)
@@ -189,7 +193,7 @@ def mask_list(
 def _safe_rel(rel: str) -> list[str]:
     parts = rel.split("/")
     if not rel or rel.startswith("/") or any(p in ("", ".", "..") for p in parts) or "\0" in rel:
-        raise ScriptRefused(f"not a safe relative script path: {rel!r}")
+        raise ScriptRefused(f"not a safe relative script path: {rel!r}", kind="name")
     return parts
 
 
@@ -263,11 +267,17 @@ def read_worktree_script(wt: Worktree, rel: str) -> bytes:
         finally:
             os.close(fd)
     except fsafe.FsafeError as exc:
-        raise ScriptRefused(f"script {rel!r} cannot be used in the worktree ({exc.kind})") from None
+        raise ScriptRefused(
+            f"script {rel!r} cannot be used in the worktree ({exc.kind})", kind=exc.kind
+        ) from None
     except OSError as exc:
-        raise ScriptRefused(f"script {rel!r} cannot be read ({exc.strerror})") from None
+        raise ScriptRefused(
+            f"script {rel!r} cannot be read ({exc.strerror})", kind="unreadable"
+        ) from None
     if len(data) > MAX_SCRIPT_BYTES:
-        raise ScriptRefused(f"script {rel!r} is larger than {MAX_SCRIPT_BYTES} bytes")
+        raise ScriptRefused(
+            f"script {rel!r} is larger than {MAX_SCRIPT_BYTES} bytes", kind="oversize"
+        )
     return data
 
 

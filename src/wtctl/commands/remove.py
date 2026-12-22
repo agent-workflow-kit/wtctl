@@ -30,6 +30,8 @@ def run(ctx: Context) -> Result:
     if record["object_type"] == "throwaway":
         if a.merged_head or a.holder or a.force or a.keep_branch:
             raise UsageError("--merged-head, --holder, --force and --keep-branch are for worktrees")
+        if a.skip_teardown:
+            raise UsageError("--skip-teardown is for worktrees: a throwaway has no setup")
         throwaway = RemoveOptions(opts.hook_flags, opts.override_escalation, wait)
         return ThrowawayRemover(ctx, record["id"], throwaway).run()
     opts.wait_idle = wait

@@ -812,6 +812,27 @@ class State:
             )
             return cur.rowcount == 1
 
+    def set_commands(self, record_id: str, commands: Mapping[str, Any]) -> bool:
+        """Replace the stored teardown commands of a reservation (``remove`` does this, from the
+        current declaration of a usable worktree, right before ``pre-remove``). False when the
+        record has no reservation."""
+        with self._txn() as c:
+            cur = c.execute(
+                "UPDATE setup_reservations SET commands = ? WHERE record_id = ?",
+                (json.dumps(dict(commands), sort_keys=True), record_id),
+            )
+            return cur.rowcount == 1
+
+    def set_last_refusal(self, record_id: str, reason: str | None) -> bool:
+        """Store the refusal that stopped a removal after ``pre-remove`` ran (None clears it).
+        False when the record has no reservation."""
+        with self._txn() as c:
+            cur = c.execute(
+                "UPDATE setup_reservations SET last_refusal = ? WHERE record_id = ?",
+                (reason, record_id),
+            )
+            return cur.rowcount == 1
+
     def release_reservation(self, record_id: str) -> bool:
         """Drop a reservation whatever its state (the values become free). Only after a teardown
         that succeeded, for a record whose scripts are disabled, or by a human (``release``,
