@@ -1039,7 +1039,16 @@ def fake_runner(result: GitResult, seen: list[list[str]]):  # type: ignore[no-un
         (GitResult(128, b"", b"fatal: could not read Username for x"), "auth_required", None),
         (GitResult(128, b"", b"Permission denied (publickey)."), "auth_required", None),
         (GitResult(128, b"", b"fatal: repository not found"), "clone_failed", None),
-        (GitResult(-9, b"", b"partial", timed_out=True), "clone_failed", {"cause": "timeout"}),
+        (
+            GitResult(-9, b"", b"partial", timed_out=True),
+            "clone_failed",
+            {
+                "cause": "timeout",
+                "operation": "clone",
+                "limit_setting": "clone_timeout",
+                "limit_seconds": 1800,
+            },
+        ),
     ],
 )
 def test_clone_failures_are_classified_and_clean_up(
@@ -1054,6 +1063,29 @@ def test_clone_failures_are_classified_and_clean_up(
     assert exc.value.fields.get("details") == details
     assert not dest.exists() and no_tmp_dirs(dest.parent)
     assert ["file"] in seen  # protocol allowlist: exactly the scheme in use
+
+
+def test_a_clone_that_times_out_names_the_operation_and_limit(w: World) -> None:
+    dest = clone_cfg(w, w.bare())
+    w.top["clone_timeout"] = "7m"
+    w.top["network_timeout"] = "9s"
+    err = b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r.git/'\n"
+    res = make_resolver(w, runner=fake_runner(GitResult(-9, b"", err, timed_out=True), []))
+    with pytest.raises(WtctlError) as exc:
+        res.clone(REPO)
+    assert exc.value.code == "clone_failed" and exc.value.exit_code == 12
+    assert exc.value.fields["details"] == {
+        "cause": "timeout",
+        "operation": "clone",
+        "limit_setting": "clone_timeout",
+        "limit_seconds": 420,
+    }
+    assert (
+        "clone timed out" in exc.value.message
+        and "clone_timeout limit of 420s" in exc.value.message
+    )
+    assert "hunter2" not in exc.value.message
+    assert not dest.exists() and no_tmp_dirs(dest.parent)
 
 
 def test_clone_uses_the_timeout_and_a_network_scheme(w: World) -> None:

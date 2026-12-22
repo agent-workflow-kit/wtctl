@@ -639,6 +639,27 @@ def test_a_fetch_that_times_out_is_a_clean_failure(w: FW) -> None:
     assert leaks(w.troot) == [] and w.records() == [] and w.leases() == []
 
 
+def test_a_throwaway_fetch_that_times_out_names_the_operation_and_limit(w: FW) -> None:
+    limits: list[float] = []
+
+    def hang(argv: list[str], **kw: Any) -> GitResult:
+        if "fetch" in argv:
+            limits.append(kw["timeout"])
+            err = b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r/'\n"
+            return GitResult(-9, b"", err, timed_out=True)
+        return run_git(argv, **kw)
+
+    w.git_runner = hang
+    err = w.failed(w.fetch_ref("refs/heads/pr-branch"), 12)
+    assert err["code"] == "fetch_failed"
+    d = err["details"]
+    assert d["cause"] == "timeout" and d["operation"] == "throwaway fetch"
+    assert d["limit_setting"] in ("network_timeout", "clone_timeout")
+    assert d["limit_seconds"] == int(limits[-1])  # the limit the call really ran under
+    assert "throwaway fetch" in err["message"] and f"{d['limit_setting']} limit" in err["message"]
+    assert "hunter2" not in err["message"] and "hunter2" not in str(d)
+
+
 def test_the_requested_ref_is_never_a_refspec_with_a_destination(w: FW) -> None:
     w.got("refs/heads/pr-branch")
     argv, _ = w.runner.fetches()[-1]

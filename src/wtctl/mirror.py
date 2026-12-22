@@ -34,8 +34,8 @@ from . import urls
 from .config import Config
 from .credentials import (
     NetworkKind,
-    network_limit,
     fetch_target,
+    network_limit,
     prepare_network_auth,
     rejected_token_error,
     run_network_git,
@@ -537,7 +537,7 @@ class Mirror:
             err = rejected_token_error(
                 auth,
                 outcome_error(
-                    classify_fetch(listing), listing, operation="default-branch listing (ls-remote)",
+                    classify_fetch(listing), listing, operation="default-branch listing",
                     limit=network_limit(self.cfg, NetworkKind.NETWORK),
                 ),
             )  # fmt: skip

@@ -608,7 +608,9 @@ def test_a_timeout_names_its_cause(w: World) -> None:
     assert "mirror refresh" in exc.value.message and "clone_timeout" in exc.value.message
 
 
-SECRET_ERR = b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r.git/': timed out\n"
+SECRET_ERR = (
+    b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r.git/': timed out\n"
+)
 
 
 def timeout_error(w: World, needle: str, *, warm: bool = False) -> WtctlError:
@@ -638,7 +640,7 @@ def timeout_error(w: World, needle: str, *, warm: bool = False) -> WtctlError:
     [
         ("fetch", False, "mirror refresh", "clone_timeout", 90),
         ("fetch", True, "mirror refresh", "network_timeout", 7),
-        ("ls-remote", False, "default-branch listing (ls-remote)", "network_timeout", 7),
+        ("ls-remote", False, "default-branch listing", "network_timeout", 7),
     ],
 )
 def test_a_timeout_names_the_operation_and_limit(

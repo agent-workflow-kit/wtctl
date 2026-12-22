@@ -433,6 +433,23 @@ def test_outcome_errors_map_to_codes_and_causes() -> None:
     assert (
         e is not None and e.code == "clone_failed" and e.fields["details"] == {"cause": "timeout"}
     )
+    e = outcome_error(
+        classify_fetch(t), t, operation="mirror refresh", limit=("network_timeout", 120)
+    )
+    assert e is not None and e.code == "fetch_failed" and e.exit_code == 12
+    assert e.fields["details"] == {
+        "cause": "timeout",
+        "operation": "mirror refresh",
+        "limit_setting": "network_timeout",
+        "limit_seconds": 120,
+    }
+    assert (
+        e.message == "git failed (mirror refresh timed out after the network_timeout limit of 120s)"
+    )
+    # the operation and limit never reach a failure that is not a timeout
+    x = res(128, "fatal: boom")
+    e = outcome_error(classify_fetch(x), x, operation="clone", limit=("clone_timeout", 9))
+    assert e is not None and "details" not in e.fields and "clone" not in e.message
     p = res(0, "error: x")
     e = outcome_error(classify_fetch(p), p)
     assert e is not None and e.fields["details"] == {"cause": "prune_incomplete"}

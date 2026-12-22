@@ -28,6 +28,7 @@ from tests.schemacheck import SCHEMAS, _registry
 from tests.test_mirror import lease
 from tests.vectorlib import GIT, plain_git
 from wtctl import fsafe, packs
+from wtctl.config import Config
 from wtctl.errors import WtctlError
 from wtctl.gateway import Gateway, GitResult
 from wtctl.hardgit import Git
@@ -1152,6 +1153,31 @@ def test_a_failed_tree_fetch_that_slips_past_classification_is_still_a_failure(
         run_transfer(w, m, new[-1])
     assert e.value.code == "create_failed" and "did not succeed" in str(e.value)
     assert pack_dir_entries(w) == before
+
+
+def test_a_tree_fetch_that_times_out_names_the_operation_and_limit(w: World) -> None:
+    def hang(argv: list[str], kw: dict[str, object]) -> GitResult | None:
+        if "fetch" in argv and "--stdin" in argv:
+            err = b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r.git/'\n"
+            return GitResult(-9, b"", err, timed_out=True)
+        return None
+
+    rec = Recorder(replace=hang)
+    w = World(w.tmp, w.home, gateway=rec.gateway())
+    w.cfg = Config(network_timeout="7s", clone_timeout="90s")
+    _, new = lagging(w)
+    m = refreshed(w)
+    with pytest.raises(WtctlError) as e:
+        run_transfer(w, m, new[-1])
+    assert e.value.code == "fetch_failed" and e.value.exit_code == 12
+    assert e.value.fields["details"] == {
+        "cause": "timeout",
+        "operation": "tree fetch",
+        "limit_setting": "clone_timeout",
+        "limit_seconds": 90,
+    }
+    assert "tree fetch" in e.value.message and "clone_timeout limit of 90s" in e.value.message
+    assert "hunter2" not in e.value.message
 
 
 def test_missing_objects_lists_what_the_repository_lacks(w: World) -> None:
