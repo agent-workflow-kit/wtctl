@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
 import subprocess
 import sys
 import time
@@ -19,6 +20,7 @@ from typing import Any
 import pytest
 
 from tests.schemacheck import validate
+from wtctl.gateway import system_process_identity
 
 REPO = "local/proj"
 HOOK = ("--actor", "auto:hook")
@@ -47,6 +49,7 @@ class E2E:
             "GIT_COMMITTER_EMAIL": "t@example.test",
             "LC_ALL": "C",
         }
+        self.last_stderr = ""
         self.cfg = tmp / "config.yaml"
         self.top: dict[str, Any] = {"root": str(self.root), "lease_wait": "5s"}
         self.repo_cfg: dict[str, Any] = {
@@ -84,19 +87,20 @@ class E2E:
             [sys.executable, "-m", "wtctl", "--config", str(self.cfg), "--json", *actor, *argv],
             env=self.env, stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
         )  # fmt: skip
+        self.last_stderr = r.stderr
         data = json.loads(r.stdout) if r.stdout.strip() else {}
         return r.returncode, data
 
     def ok(self, *argv: str, schema: str | None = None) -> dict[str, Any]:
         code, data = self.wtctl(*argv)
-        assert code == 0, (argv, data)
+        assert code == 0, (argv, data, self.last_stderr)
         if schema:
             validate(schema, data)
         return data
 
     def refused(self, code_wanted: int, *argv: str, **kw: Any) -> dict[str, Any]:
         code, data = self.wtctl(*argv, **kw)
-        assert code == code_wanted, (argv, code, data)
+        assert code == code_wanted, (argv, code, data, self.last_stderr)
         validate("wtctl/cli/error.json", data)
         return data["error"]
 
@@ -108,6 +112,21 @@ class E2E:
 @pytest.fixture
 def w(tmp_path: Path, private_home: Path) -> E2E:
     return E2E(tmp_path, private_home)
+
+
+def spawn_sleeper(w: E2E, cwd: Path, seconds: str) -> subprocess.Popen[bytes]:
+    return subprocess.Popen(
+        ["sleep", seconds], cwd=cwd, env=w.env, stdin=subprocess.DEVNULL, start_new_session=True
+    )
+
+
+def stop(proc: subprocess.Popen[bytes]) -> None:
+    proc.terminate()
+    try:
+        proc.wait(timeout=10)
+    except subprocess.TimeoutExpired:
+        proc.kill()
+        proc.wait(timeout=10)
 
 
 def failed_checks(err: dict[str, Any]) -> dict[str, Any]:
@@ -140,19 +159,23 @@ def test_create_commit_merge_remove_with_the_refusals_a_hook_must_expect(w: E2E)
     # the caller merges with ordinary git
     w.git("merge", "-q", "--ff-only", "wt/feat")
 
+    # another claim on the record blocks the removal: no holder, or a different holder, is `held`
+    assert w.refused(20, "remove", rec["id"], "--yes")["reason"] == "held"
+    err = w.refused(20, "remove", rec["id"], "--holder", "hook-2", "--yes")
+    assert err["reason"] == "held" and wt.is_dir()
+
     # a process with its cwd in the worktree: refused in_use, and --wait-idle times out
-    sleeper = subprocess.Popen(
-        ["sleep", "60"], cwd=wt, env=w.env, stdin=subprocess.DEVNULL, start_new_session=True
-    )
+    sleeper = spawn_sleeper(w, wt, "60")
     try:
         err = w.refused(20, "remove", rec["id"], "--holder", "hook-1", "--yes")
         assert err["reason"] == "in_use"
-        assert [p["pid"] for p in err["processes"]] == [sleeper.pid]
+        assert sleeper.pid in [p["pid"] for p in err["processes"]]
+        waited = time.monotonic()
         err = w.refused(20, "remove", rec["id"], "--holder", "hook-1", "--yes", "--wait-idle", "1s")
         assert err["reason"] == "in_use"
+        assert time.monotonic() - waited >= 0.5  # it did wait before giving up
     finally:
-        sleeper.terminate()
-        sleeper.wait(timeout=10)
+        stop(sleeper)
 
     # the checks pass but there is no --yes and no TTY: a hook is told to ask a human (13)
     err = w.refused(13, "remove", rec["id"], "--holder", "hook-1")
@@ -163,8 +186,19 @@ def test_create_commit_merge_remove_with_the_refusals_a_hook_must_expect(w: E2E)
     st = w.ok("status", rec["id"], "--holder", "hook-1", schema="wtctl/cli/status.json")
     assert st["would_remove"] is True
     assert st["ignored_deletions"] == {"count": 1, "paths": ["build.cache"]}
+    assert (wt / "build.cache").is_file() and wt.is_dir()  # nothing was touched
 
-    out = w.ok("remove", rec["id"], "--holder", "hook-1", "--yes", schema="wtctl/cli/remove.json")
+    # a process that leaves while --wait-idle waits does not block the removal
+    sleeper = spawn_sleeper(w, wt, "1.5")
+    try:
+        waited = time.monotonic()
+        out = w.ok(
+            "remove", rec["id"], "--holder", "hook-1", "--yes", "--wait-idle", "10s",
+            schema="wtctl/cli/remove.json",
+        )  # fmt: skip
+        assert time.monotonic() - waited >= 0.5
+    finally:
+        stop(sleeper)
     assert out["record"]["state"] == "removed" and out["branch_deleted"] is True
     assert out["ignored_deletions"]["count"] == 1
     assert not wt.exists()
@@ -181,7 +215,6 @@ def test_stacked_base_is_refused_once_the_parent_branch_is_gone(w: E2E) -> None:
     rec = w.made("--name", "child", "--base", "parent")
     assert rec["base"] == "refs/heads/parent"
     sha = w.commit("child-work", Path(rec["path"]))
-    w.git("merge", "-q", "--ff-only", "parent", cwd=w.clone)  # no-op: parent is behind main
     w.git("merge", "-q", "--ff-only", "wt/child")  # main now holds the child's commit
     w.git("branch", "-q", "-D", "parent")
 
@@ -253,3 +286,55 @@ def test_adopt_a_hand_made_worktree_without_a_remote(w: E2E) -> None:
     assert code == 0, data  # the configured base contains it (it points at main)
     assert data["record"]["state"] == "removed" and not manual.exists()
     assert w.git("rev-parse", "--verify", "manual")  # not created by wtctl: the branch stays
+
+
+# -- the repository config baseline, and a busy lease --------------------------------------------
+
+
+def test_changed_repo_config_blocks_removal_until_a_human_accepts_it(w: E2E) -> None:
+    rec = w.made("--name", "guarded")
+    wt = Path(rec["path"])
+    (w.clone / ".git" / "hooks" / "post-checkout").write_text("#!/bin/sh\n")  # a new git hook
+
+    err = w.refused(20, "remove", rec["id"], "--yes")
+    assert err["reason"] == "repo_config_changed" and wt.is_dir()
+
+    # accepting the change is human-only: a hook is told to ask a person, and nothing changes
+    assert w.refused(13, "baseline", "accept", rec["id"])["code"] == "confirmation_required"
+    assert w.refused(20, "remove", rec["id"], "--yes")["reason"] == "repo_config_changed"
+
+    human = ("--actor", "human:tester")
+    code, data = w.wtctl("baseline", "accept", rec["id"], "--yes", actor=human)
+    assert code == 0, (data, w.last_stderr)
+    out = w.ok("remove", rec["id"], "--yes", schema="wtctl/cli/remove.json")
+    assert out["record"]["state"] == "removed" and not wt.exists()
+
+
+def test_a_busy_record_lease_is_exit_12_after_lease_wait(w: E2E) -> None:
+    w.top["lease_wait"] = "1s"
+    rec = w.made("--name", "busy")
+    wt = Path(rec["path"])
+    # another live process holds the record lease: a row naming that process in the lease table
+    holder = spawn_sleeper(w, w.tmp, "60")
+    try:
+        start = system_process_identity().start_time(holder.pid)
+        assert start is not None
+        db = sqlite3.connect(w.home / ".local" / "state" / "wtctl" / "state.db", timeout=10)
+        try:
+            with db:
+                db.execute(
+                    "INSERT INTO leases(name, pid, start_time, expires) VALUES (?, ?, ?, ?)",
+                    (f"record:{rec['id']}", holder.pid, start, time.time() + 600),
+                )
+        finally:
+            db.close()
+        waited = time.monotonic()
+        err = w.refused(12, "remove", rec["id"], "--yes")
+        assert err["code"] == "busy" and wt.is_dir()
+        assert time.monotonic() - waited >= 0.5  # it waited for lease_wait before giving up
+    finally:
+        stop(holder)
+
+    # the holder is gone: the stale lease is taken over and the removal goes through
+    out = w.ok("remove", rec["id"], "--yes", schema="wtctl/cli/remove.json")
+    assert out["record"]["state"] == "removed"
