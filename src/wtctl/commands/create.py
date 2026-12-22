@@ -117,6 +117,8 @@ def parse_options(ctx: Context) -> Options:
         raise UsageError("create needs --repo <repo-id> or --here")
     if a.source is not None or a.depth is not None:
         raise UsageError("--source and --depth are only for --throwaway")
+    if a.fetch_ref is not None or a.from_url is not None:
+        raise UsageError("--fetch-ref and --from-url are only for --throwaway")
     if a.name is not None and not NAME_RE.fullmatch(a.name):
         raise UsageError(f"invalid name {a.name!r}: expected ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$")
     if a.holder is not None:

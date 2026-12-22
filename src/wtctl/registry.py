@@ -88,6 +88,8 @@ def _create(p: argparse.ArgumentParser) -> None:
     )
     p.add_argument("--source", choices=["auto", "local", "remote"])
     p.add_argument("--depth", type=int)
+    p.add_argument("--fetch-ref", metavar="REF")
+    p.add_argument("--from-url", metavar="URL")
     _label(p)
     _hook(p)
     _override_escalation(p)
