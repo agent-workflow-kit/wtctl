@@ -939,6 +939,9 @@ class Creator:
             clone_path=self.res.clone_path,
             path=self.path,
             warn=self.warnings.append,
+            on_result=setupscripts.log_script_result(
+                self.ctx, self.rid, self.o.repo, self.warnings.append
+            ),
         )
 
     # -- the record (step 12) ----------------------------------------------------------------

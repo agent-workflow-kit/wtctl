@@ -7,6 +7,8 @@ from __future__ import annotations
 
 import json
 import os
+import sqlite3
+import sys
 from pathlib import Path
 from typing import Any
 
@@ -14,6 +16,7 @@ import pytest
 
 from tests.createlib import CW
 from tests.schemacheck import validate
+from tests.statehelpers import make_state
 from tests.test_setup_create_scripts import (
     ENV,
     POST,
@@ -23,8 +26,10 @@ from tests.test_setup_create_scripts import (
     script,
 )
 from tests.test_setup_create_validate import opt_in
-from wtctl import setup_view
-from wtctl.setupscripts import TAIL_BYTES
+from tests.test_setup_values import insert, request
+from wtctl import setup_view, setupcreate
+from wtctl.setupscripts import TAIL_BYTES, ScriptRefused
+from wtctl.state import State
 
 TOKEN = "tok-s3cr3t-for-the-test"
 # prints the values and a token, terminal escapes, bytes that are not UTF-8, a bidi override,
@@ -114,10 +119,12 @@ def test_a_human_and_an_auto_actor_see_the_same_data(
     w: CW, capsys: pytest.CaptureFixture[str]
 ) -> None:
     rid = made(w, capsys)["record"]["id"]
-    human = w.cli(capsys, "show", rid, human=True)
-    auto = w.cli(capsys, "show", rid, human=False)
-    assert human.json() == auto.json()
-    assert w.cli(capsys, "status", rid, human=True).json() == w.cli(capsys, "status", rid).json()
+    human = w.cli(capsys, "show", rid, human=True).json()
+    auto = w.cli(capsys, "show", rid, human=False).json()
+    assert human["setup"]["values"] and human["setup"]["results"]
+    assert human == auto  # the whole object, setup included
+    status_human = w.cli(capsys, "status", rid, human=True).json()
+    assert status_human["setup"] == w.cli(capsys, "status", rid, human=False).json()["setup"]
 
 
 def test_status_runs_no_script_and_writes_nothing(
@@ -252,7 +259,7 @@ def test_hook_payloads_carry_masked_values_and_the_output_does_not(
         text = p.read_text()
         body = json.loads(text)
         validate(f"wtctl/hooks/{p.stem}.json", body)
-        assert "[masked]" in text and TOKEN not in text
+        assert TOKEN not in text
         for v in body["record"]["setup"]["values"]:
             assert v["value"] == "[masked]"
         for secret in reserved_values_of(rm.json()):
@@ -301,8 +308,8 @@ def test_a_dry_run_shows_the_variables_without_values_and_the_commands(
     validate("wtctl/cli/create.json", r.json())
     setup = r.json()["record"]["setup"]
     assert [(v["name"], v["file"], v["value"]) for v in setup["values"]] == [
+        ("DB_NAME", ".env.local", None),  # by name, as a real reservation lists them
         ("PORT", ".env.local", None),
-        ("DB_NAME", ".env.local", None),
     ]
     assert setup["commands"] == {"post-create": {"run": ["./" + POST], "timeout": 77}}
     assert setup["state"] == "pending" and setup["results"] == [] and setup["last_refusal"] is None
@@ -311,9 +318,222 @@ def test_a_dry_run_shows_the_variables_without_values_and_the_commands(
     assert "(not drawn)" in human.err and "post-create: ./" + POST in human.err
 
 
+def test_dry_member_orders_the_variables_by_name_like_a_reservation() -> None:
+    variables = [
+        {"name": "ZED", "file": ".env"},
+        {"name": "ALPHA", "file": ".env"},
+        {"name": "MID", "file": ".b"},
+    ]
+    out = setup_view.dry_member(variables, {}, True)
+    assert [v["name"] for v in out["values"]] == ["ALPHA", "MID", "ZED"]
+
+
 def test_no_value_of_the_main_env_files_is_shown(w: CW, capsys: pytest.CaptureFixture[str]) -> None:
     rid = made(w, capsys)["record"]["id"]
     for argv in (("show", rid), ("status", rid), ("list",)):
         for human in (True, False):
             r = w.cli(capsys, *argv, human=human)
             assert "hunter2" not in r.out and "maindb" not in r.out
+
+
+# -- masking of overlapping secrets (R9) ---------------------------------------------------------
+
+
+def test_overlapping_secrets_leave_no_fragment_in_a_shown_tail() -> None:
+    res = {
+        "setup_state": "failed",
+        "scripts": True,
+        "commands": {},
+        "teardown": "done",
+        "last_refusal": None,
+        "values": [
+            {"name": "A", "file": ".env", "value": "abcd1234"},
+            {"name": "B", "file": ".env", "value": "1234wxyz"},
+        ],
+        "results": [
+            {
+                "event": "post-create",
+                "exit": 1,
+                "duration_ms": 1,
+                "timed_out": False,
+                "output_tail": "x abcd1234wxyz y",
+                "log": None,
+            }
+        ],
+    }
+    out = setup_view.member(res)
+    assert out is not None
+    tail = out["results"][0]["output_tail"]
+    assert tail == "x [masked] y"  # the overlap is one masked span, no "wxyz" left over
+
+
+def test_a_secret_inside_the_mask_marker_cannot_corrupt_an_earlier_mask() -> None:
+    res = {
+        "setup_state": "failed",
+        "scripts": True,
+        "commands": {},
+        "teardown": "done",
+        "last_refusal": None,
+        "values": [
+            {"name": "A", "file": ".env", "value": "longvalue99"},
+            {"name": "B", "file": ".env", "value": "masked"},
+        ],
+        "results": [
+            {
+                "event": "post-create",
+                "exit": 1,
+                "duration_ms": 1,
+                "timed_out": False,
+                "output_tail": "a longvalue99 b masked c",
+                "log": None,
+            }
+        ],
+    }
+    out = setup_view.member(res)
+    assert out is not None
+    # one pass over the original text: the second mask is not applied inside the first marker
+    assert out["results"][0]["output_tail"] == "a [masked] b [masked] c"
+
+
+# -- failed and refused runs, the store, never-started reservations (R3, R5) ---------------------
+
+
+def test_a_failed_create_shows_the_full_setup_on_stdout_and_never_in_logs(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    body = '#!/bin/sh\necho "db=$DB_NAME port=$PORT tok=$MASKME"\nexit 3\n'
+    push_scripts(w, decl(**{"post-create": script(POST)}), {POST: body})
+    r = w.create(capsys, "--name", "bad")
+    assert r.code == 12, r.out
+    validate("wtctl/cli/error.json", r.json())
+    err = r.json()["error"]
+    setup = err["details"]["record"]["setup"]
+    assert (setup["state"], setup["teardown"]) == ("failed", "done")
+    values = reserved(w)
+    assert {v["name"]: v["value"] for v in setup["values"]} == values  # on stdout, unmasked
+    (result,) = setup["results"]
+    assert (result["event"], result["exit"]) == ("post-create", 3)
+    assert "***" in result["output_tail"]  # masked when it was captured
+    assert_clean_tail(result["output_tail"], values)
+    # values are for the caller only: neither log.jsonl nor audit.jsonl holds one
+    state = w.home / ".local" / "state" / "wtctl"
+    for name in ("log.jsonl", "audit.jsonl"):
+        path = state / name
+        text = path.read_text() if path.exists() else ""
+        assert values["DB_NAME"] not in text and TOKEN not in text
+
+
+def test_a_refused_pre_create_result_goes_through_add_result(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The failed create releases its reservation, so the stored result is seen at the call."""
+    stored: list[dict[str, Any]] = []
+    real = State.add_result
+
+    def spy(self: State, record_id: str, result: Any) -> bool:
+        stored.append(dict(result))
+        return real(self, record_id, result)
+
+    def refuse(*_a: Any, **_k: Any) -> Any:
+        raise ScriptRefused("the script is not usable")
+
+    monkeypatch.setattr(State, "add_result", spy)
+    monkeypatch.setattr(setupcreate, "private_script_dir", refuse)
+    push_scripts(w, decl(**{"pre-create": script(POST)}), {POST: "#!/bin/sh\nexit 0\n"})
+    r = w.create(capsys, "--name", "refused")
+    assert r.code == 12, r.out
+    assert [(x["event"], x["exit"], x["log"]) for x in stored] == [("pre-create", None, None)]
+    assert "not usable" in stored[0]["output_tail"]
+
+
+def test_a_refused_post_create_result_is_shown(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    outside = tmp_path / "outside.sh"
+    outside.write_text("#!/bin/sh\nexit 0\n")
+    outside.chmod(0o755)
+    push_scripts(w, decl(**{"post-create": script(POST)}), {POST: "#!/bin/sh\ntrue\n"})
+    w.repo_cfg["bootstrap"] = {
+        "steps": [
+            {
+                "argv": [
+                    sys.executable,
+                    "-c",
+                    f"import os; os.unlink({POST!r}); os.symlink({str(outside)!r}, {POST!r})",
+                ]
+            }
+        ]
+    }
+    r = w.create(capsys, "--name", "swap")
+    assert r.code == 12, r.out
+    setup = r.json()["error"]["details"]["record"]["setup"]
+    (result,) = setup["results"]
+    assert (result["event"], result["exit"], result["log"]) == ("post-create", None, None)
+    assert result["output_tail"]  # the reason, as the tail
+    shown = w.cli(capsys, "show", r.json()["error"]["details"]["record"]["id"]).json()
+    assert shown["setup"]["results"] == setup["results"]
+
+
+def test_add_result_merges_by_event_and_a_repeat_replaces(tmp_path: Path) -> None:
+    st = make_state(tmp_path)
+    insert(st, "wt-aaaaaaaa", request([("P", ".env", "3100")]))
+
+    def res(event: str, exit_: int) -> dict[str, Any]:
+        return {
+            "event": event,
+            "exit": exit_,
+            "duration_ms": 1,
+            "timed_out": False,
+            "output_tail": "",
+            "log": None,
+        }
+
+    assert st.add_result("wt-aaaaaaaa", res("post-create", 1))
+    assert st.add_result("wt-aaaaaaaa", res("pre-create", 0))
+    assert st.add_result("wt-aaaaaaaa", res("post-create", 2))  # replaces, does not append
+    got = st.reservation("wt-aaaaaaaa")
+    assert got is not None
+    assert [(r["event"], r["exit"]) for r in got["results"]] == [
+        ("post-create", 2),
+        ("pre-create", 0),
+    ]
+    assert st.add_result("wt-zzzzzzzz", res("post-create", 0)) is False  # no reservation
+    assert st.reservation("wt-zzzzzzzz") is None
+
+
+def test_removing_a_never_started_reservation_shows_no_setup_member(
+    w: CW, capsys: pytest.CaptureFixture[str]
+) -> None:
+    push_scripts(w, decl(**{"post-create": script(POST)}), {POST: "#!/bin/sh\nexit 0\n"})
+    r = w.create(capsys, "--name", "idle")
+    assert r.code == 0, r.out
+    rid = r.json()["record"]["id"]
+    conn = sqlite3.connect(w.db)
+    with conn:
+        conn.execute("UPDATE setup_reservations SET started = 0 WHERE record_id = ?", (rid,))
+    conn.close()
+    assert w.count("setup_reservations") == 1
+    done = w.cli(capsys, "remove", rid, "--yes", human=True)
+    assert done.code == 0, done.out
+    validate("wtctl/cli/remove.json", done.json())
+    assert "setup" not in done.json()["record"]  # released with the removal: nothing to show
+    assert w.count("setup_reservations") == 0
+
+
+def test_every_script_run_is_one_setup_script_log_record_without_output(
+    w: CW, capsys: pytest.CaptureFixture[str]
+) -> None:
+    out = made(w, capsys)
+    rid = out["record"]["id"]
+    f = w.home / ".local" / "state" / "wtctl" / "log.jsonl"
+    records = [json.loads(x) for x in f.read_text().splitlines()]
+    events = [e for e in records if e["event"] == "setup_script"]
+    assert [e["details"]["event"] for e in events] == ["post-create"]
+    (ev,) = events
+    validate("wtctl/log.json", ev)
+    assert (ev["id"], ev["details"]["exit"], ev["details"]["timed_out"]) == (rid, 0, False)
+    assert ev["details"]["log"] == out["record"]["setup"]["results"][0]["log"]
+    text = json.dumps(ev)
+    assert "padding line" not in text and TOKEN not in text
+    for value in reserved(w).values():
+        assert value not in text

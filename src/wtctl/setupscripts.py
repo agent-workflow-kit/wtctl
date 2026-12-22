@@ -18,8 +18,8 @@ module is the mechanism and nothing else:
 
 Seams: the teardown of a failed create runs in setupcreate (#131), that of ``remove``
 (``pre-remove`` and ``post-remove``, the ``teardown`` checks) in removal_teardown (#132);
-TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`); TODO(#134) ``show`` and ``status``
-reporting of the results.
+TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`). Showing the stored results is in
+``setup_view``.
 """
 
 from __future__ import annotations
@@ -439,6 +439,7 @@ def run_event(
     runner: Callable[..., gateway.StepResult] = gateway.run_step,
     logs_root: Path | None = None,
     warn: Callable[[str], None] | None = None,
+    on_result: Callable[[ScriptResult], None] | None = None,
 ) -> ScriptResult:
     """Run one script: ``argv`` directly (no shell, no template), in its own session and process
     group, stdin ``/dev/null``, combined output capped to the last 64 KiB. On the timeout, or when
@@ -484,7 +485,7 @@ def run_event(
     if logged is None and warn is not None:
         warn(f"{event}: the log of the script could not be written")
     exit_ = res.returncode if res.returncode is not None and res.returncode >= 0 else None
-    return ScriptResult(
+    result = ScriptResult(
         event=event,
         exit=None if res.timed_out or stopped else exit_,
         duration_ms=int(res.duration * 1000),
@@ -497,6 +498,40 @@ def run_event(
         output_incomplete=res.output_incomplete,
         stopped=stopped,
     )
+    if on_result is not None:
+        on_result(result)
+    return result
+
+
+def log_script_result(
+    ctx: Any, record_id: str, repo: str | None, warn: Callable[[str], None]
+) -> Callable[[ScriptResult], None]:
+    """The ``on_result`` of a script run: one ``setup_script`` record in ``log.jsonl`` (event, exit,
+    duration and log path; never the output or a value). A write failure is a warning."""
+    from . import audit
+
+    journal = audit.journal_for(ctx)
+
+    def log(result: ScriptResult) -> None:
+        problem = journal.log_best_effort(
+            "setup_script",
+            actor=ctx.actor.value,
+            level="info" if result.exit == 0 else "warn",
+            id=record_id,
+            repo=repo,
+            decision_ids=ctx.decision_ids,
+            details={
+                "event": result.event,
+                "exit": result.exit,
+                "timed_out": result.timed_out,
+                "duration_ms": result.duration_ms,
+                "log": result.log,
+            },
+        )
+        if problem:
+            warn(problem)
+
+    return log
 
 
 def relative_script(run0: str) -> str | None:

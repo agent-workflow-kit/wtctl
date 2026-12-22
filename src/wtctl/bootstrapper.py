@@ -22,6 +22,7 @@ import fnmatch
 import hashlib
 import heapq
 import os
+import re
 import stat
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import Any
@@ -913,9 +914,28 @@ def mask_values(config: Any, *environs: Mapping[str, str]) -> set[str]:
 
 
 def _mask(data: bytes, values: Sequence[str]) -> bytes:
-    for v in sorted({v.encode("utf-8", "replace") for v in values if v}, key=len, reverse=True):
-        data = data.replace(v, b"***")
-    return data
+    """``data`` with every value replaced by ``***`` in one pass over the original: the longest
+    value wins at a position, and overlapping or adjacent matches become one mask (no fragment of a
+    value that overlaps another is left, and a value inside ``***`` cannot corrupt a mask)."""
+    wanted = sorted({v.encode("utf-8", "replace") for v in values if v}, key=len, reverse=True)
+    if not wanted:
+        return data
+    # a lookahead finds a match at every start, also one that begins inside an earlier match
+    pattern = re.compile(b"(?=(" + b"|".join(re.escape(v) for v in wanted) + b"))")
+    spans: list[list[int]] = []
+    for m in pattern.finditer(data):
+        start, end = m.start(), m.end(1)
+        if spans and start <= spans[-1][1]:
+            spans[-1][1] = max(spans[-1][1], end)
+        else:
+            spans.append([start, end])
+    out: list[bytes] = []
+    last = 0
+    for start, end in spans:
+        out += [data[last:start], b"***"]
+        last = end
+    out.append(data[last:])
+    return b"".join(out)
 
 
 def lease_ticker(lease: Any) -> Callable[[], bool]:
