@@ -206,6 +206,10 @@ Data flow for `remove`: `cli` → `config` → `state` (resolve, leases) → `ch
 
 **Error handling.** Expected failures map to exit 12 with an `error.code`, refusals to exit 20 with a `reason`, both from one table in `cli`; every git failure carries git's stderr (cut to 4096 bytes) in `details`, never into `message`. Unexpected exceptions exit 1 with `internal`.
 
+### Listing worktrees next to a fifo `locked` file (issue #153)
+
+Git 2.56 and later open an admin entry's `locked` file to read the lock reason, so `git worktree list` blocks until its caller's limit when that file is a fifo (older git does not read it for the listing). wtctl never opens a non-regular `locked` file (the lock check uses `lstat`; the entry still counts as a lock, reason `locked`). The listing is the one call that would block, and it can never finish on a fifo, so `worktrees.list_timeout` gives it a short limit (`LOCK_FIFO_LIST_TIMEOUT`, 5 s instead of 60 s) when any admin entry's `locked` is not a regular file, found with `lstat`. A timed-out listing is the failure every caller already handles (`status`/`remove` keep the branch and warn, the baseline walks every directory, `list` skips the clone), so reported results, exit codes and JSON are unchanged; only the stall shrinks. A regular lock file or none keeps the 60 s limit. Git has no option that skips the reason (`git worktree list --porcelain` always reads it), so a limit is the exact fix.
+
 ## Mirror implementation notes
 
 The recipe for D50 and D54, from spikes G and H (git 2.34.1). The security properties are normative in [Mirror](interface.md#mirror); the commands below are the implementation recipe, and each becomes a regression test. `W` is the hardened invocation (D9; protocols `none` and `GIT_NO_LAZY_FETCH=1` unless stated otherwise), `M` the mirror's absolute path (`W M` = `W --git-dir=M`).

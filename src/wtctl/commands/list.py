@@ -7,6 +7,7 @@ import os
 import re
 from typing import Any
 
+from .. import worktrees
 from ..context import Context, Result
 from ..duration import parse_duration
 from ..errors import UsageError
@@ -75,7 +76,12 @@ def foreign_worktrees(ctx: Context) -> list[dict[str, Any]]:
     out: list[dict[str, Any]] = []
     for clone in _clone_dirs(ctx):
         common = os.path.join(clone, ".git")
-        r = git.run(["worktree", "list", "--porcelain"], git_dir=common, cwd=common, timeout=60)
+        r = git.run(
+            ["worktree", "list", "--porcelain"],
+            git_dir=common,
+            cwd=common,
+            timeout=worktrees.list_timeout(common),
+        )
         if r.returncode != 0 or r.timed_out:
             continue
         block: dict[str, str] = {}
