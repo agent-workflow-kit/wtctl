@@ -208,10 +208,8 @@ class LiveWorld:
             raw = spawn(argv, env=self.env(), cwd=str(self.base), timeout=30.0)
             text = raw.out.decode("utf-8", "replace").rstrip("\r\n")
             self._command_token = text if raw.code == 0 and not raw.timed_out else ""
-            self.token_command_note = (
-                f"exit {raw.code}{' (timed out)' if raw.timed_out else ''}, stderr: "
-                + self.scrub(raw.err.decode("utf-8", "replace"))[:300].strip()
-            )
+            # stderr is deliberately left out: a token printed there is no known secret yet.
+            self.token_command_note = f"exit {raw.code}{' (timed out)' if raw.timed_out else ''}"
             if self._command_token:
                 self._command_token = self._command_token.strip()
         return self._command_token

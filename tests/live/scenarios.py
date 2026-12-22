@@ -248,10 +248,15 @@ def token_command_fetch(w: LiveWorld, config_var: str, *, depth: int = 1) -> str
     a session bus the scratch environment lacks) would otherwise fall back to an anonymous
     request and fail with a misleading ``auth_required``."""
     if not w.prime_token_command():
+        keyring = (
+            "; glab: the token must be in the plaintext config file, not the OS keyring"
+            if "GITLAB" in config_var
+            else ""
+        )
         raise TokenCommandSilent(
             "the token command printed nothing under the suite's scratch environment (only HOME "
             "and the config directory are set; gh or glab may keep the token in a keyring or "
-            f"GH_TOKEN): set {config_var} to a config directory that holds the token. "
+            f"GH_TOKEN{keyring}): set {config_var} to a config directory that holds the token. "
             + w.token_command_note
         )
     try:

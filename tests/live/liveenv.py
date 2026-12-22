@@ -94,7 +94,7 @@ def _forge_vars() -> list[EnvVar]:
             ),
             EnvVar(
                 f.var("TOKEN_COMMAND"),
-                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory (default: {' '.join(f.default_token_command or ())}); gh and glab may only print the token (`auth token`, glab: `config get token`)",
+                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory (default: {' '.join(f.default_token_command or ())}); gh and glab (bare name) may only print the token (`auth token`, glab: `config get token`)",
             ),
             EnvVar(
                 f.var("CONFIG_DIR"),
@@ -194,23 +194,45 @@ def token_command(forge: Forge, environ: Mapping[str, str] | None = None) -> lis
     return list(data)
 
 
+_TOKEN_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
+
+
+def _program_name(argv0: str) -> str:
+    """The program's name, lowercased, without a directory or a trailing ``.exe``."""
+    name = argv0.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _valid_token_host(value: str) -> bool:
+    return value == "{host}" or _TOKEN_HOST.fullmatch(value) is not None
+
+
 def token_command_is_read_only(argv: list[str]) -> bool:
-    """A forge CLI may only run ``auth token``: nothing else of ``gh`` or ``glab`` is ever run
-    with the maintainer's credentials. Shells, interpreters and wrappers that run an arbitrary
-    program (``sh``, ``env``, ``xargs``, ``python*``, ...) are refused outright."""
-    program = os.path.basename(argv[0])
+    """Whether ``argv`` may be run with the maintainer's credentials. ``gh`` and ``glab`` must
+    be given as a bare name (no directory) and may only print the token, in exactly one of:
+    ``gh auth token [--hostname H]``, ``glab auth token [--host H]`` or
+    ``glab config get token [--host H]``, with ``H`` either ``{host}`` or a plain host name.
+    Shells, interpreters and wrappers that run an arbitrary program (``sh``, ``env``,
+    ``xargs``, ``python*``, ...) are refused outright, whatever the case or ``.exe`` suffix.
+    Any other program (a password manager's ``show``) is not vetted."""
+    program = _program_name(argv[0])
     if program in REFUSED_TOKEN_COMMAND_PROGRAMS or program.startswith("python"):
         return False
-    if program in ALLOWED_TOKEN_COMMAND_CLIS:
-        if argv[1:3] == ["auth", "token"]:
+    if program not in ALLOWED_TOKEN_COMMAND_CLIS:
+        return True
+    if "/" in argv[0] or "\\" in argv[0]:
+        return False
+    rest = argv[1:]
+    flag = "--hostname" if program == "gh" else "--host"
+    forms = [["auth", "token"]]
+    if program == "glab":
+        forms.append(["config", "get", "token"])
+    for form in forms:
+        if rest == form:
             return True
-        # glab prints its stored token with ``config get token [--host H]``, nothing more.
-        rest = argv[1:]
-        return program == "glab" and (
-            rest == ["config", "get", "token"]
-            or (len(rest) == 5 and rest[:3] == ["config", "get", "token"] and rest[3] == "--host")
-        )
-    return True
+        if len(rest) == len(form) + 2 and rest[:-2] == form and rest[-2] == flag:
+            return _valid_token_host(rest[-1])
+    return False
 
 
 def config_dir(forge: Forge, environ: Mapping[str, str] | None = None) -> str | None:

@@ -327,9 +327,33 @@ def test_the_child_environment_keeps_isolation_over_a_token_named_like_it(tmp_pa
 @pytest.mark.parametrize(
     ("argv", "ok"),
     [(["gh", "auth", "token", "--hostname", "{host}"], True),
-     (["/usr/bin/glab", "auth", "token"], True),
+     (["/usr/bin/glab", "auth", "token"], False), (["./glab", "auth", "token"], False),
+     (["/tmp/x/glab", "config", "get", "token"], False),
+     (["C:\\x\\gh.exe", "auth", "token"], False),
+     (["glab", "auth", "token"], True), (["glab", "auth", "token", "--host", "{host}"], True),
+     (["glab", "auth", "token", "--host", "gitlab.example.com"], True),
+     (["gh", "auth", "token"], True), (["glab.exe", "auth", "token"], True),
+     (["GLAB", "auth", "token"], True),
+     (["GH", "repo", "delete", "o/r"], False), (["glab.exe", "config", "set", "token", "x"], False),
+     (["GLAB", "config", "set", "token", "x"], False), (["Glab.EXE", "api", "x"], False),
+     (["BASH", "-c", "x"], False), (["Sh", "-c", "x"], False), (["sh.exe", "-c", "x"], False),
+     (["Python3", "-c", "x"], False), (["PYTHON3.12.exe", "x"], False), (["ENV", "x"], False),
+     (["gh", "auth", "token", "--help"], False), (["gh", "auth", "token", "-R", "x"], False),
+     (["gh", "auth", "token", "--"], False), (["glab", "auth", "token", "--config", "/x"], False),
+     (["gh", "auth", "token", "--hostname"], False),
+     (["gh", "auth", "token", "--host", "h"], False),
+     (["glab", "auth", "token", "--hostname", "h"], False),
+     (["glab", "auth", "token", "{host}"], False),
+     (["gh", "auth", "token", "--hostname", "h", "--with-token"], False),
+     (["gh", "auth", "token", "--hostname", ""], False),
+     (["gh", "auth", "token", "--hostname", "-x"], False),
+     (["gh", "auth", "token", "--hostname", "a b"], False),
+     (["gh", "auth", "token", "--hostname", "h\n"], False),
+     (["gh", "auth", "token", "--hostname", "https://{host}/"], False),
+     (["glab", "config", "get", "token", "--host", "-h"], False),
+     (["glab", "config", "get", "token", "--host", "h/x"], False),
      (["glab", "config", "get", "token", "--host", "{host}"], True),
-     (["/usr/bin/glab", "config", "get", "token"], True),
+     (["/usr/bin/glab", "config", "get", "token"], False),
      (["glab", "config", "get", "token", "--host"], False),
      (["glab", "config", "get", "token", "--host", "h", "x"], False),
      (["glab", "config", "get", "editor"], False), (["glab", "config", "set", "token", "x"], False),
@@ -372,8 +396,8 @@ def test_token_command_needs_its_binary_and_a_json_argv() -> None:
     )  # fmt: skip
     bad = {**base, GITHUB.var("TOKEN_COMMAND"): "not json"}
     assert liveenv.token_command(GITHUB, bad) is None
-    good = {**base, GITLAB.var("TOKEN_COMMAND"): '["glab", "auth", "token", "{host}"]'}
-    assert liveenv.token_command(GITLAB, good) == ["glab", "auth", "token", "{host}"]
+    good = {**base, GITLAB.var("TOKEN_COMMAND"): '["glab", "auth", "token", "--host", "{host}"]'}
+    assert liveenv.token_command(GITLAB, good) == ["glab", "auth", "token", "--host", "{host}"]
 
 
 HOSTILE_PREFIXES = (
@@ -831,6 +855,26 @@ def test_a_silent_token_command_is_reported_not_swallowed(tmp_path: Path) -> Non
     with pytest.raises(scenarios.TokenCommandSilent, match="printed nothing") as e:
         scenarios.token_command_fetch(w, "WTCTL_LIVE_GITHUB_CONFIG_DIR")
     assert "exit 3" in str(e.value) and "WTCTL_LIVE_GITHUB_CONFIG_DIR" in str(e.value)
+
+
+def test_the_token_commands_stderr_never_reaches_the_skip_message(tmp_path: Path) -> None:
+    secret = "hunter2-not-a-known-token-shape"
+    w = LiveWorld(
+        tmp_path / "w", host="forge.example", project="o/r",
+        token_command=["sh", "-c", f"echo {secret} >&2; exit 4"],
+    )  # fmt: skip
+    with pytest.raises(scenarios.TokenCommandSilent) as e:
+        scenarios.token_command_fetch(w, "WTCTL_LIVE_GITHUB_CONFIG_DIR")
+    assert "exit 4" in str(e.value) and secret not in str(e.value)
+    assert secret not in w.token_command_note
+
+
+def test_a_silent_glab_token_command_names_the_keyring_caveat(tmp_path: Path) -> None:
+    w = LiveWorld(
+        tmp_path / "w", host="forge.example", project="o/r", token_command=["sh", "-c", "exit 0"]
+    )
+    with pytest.raises(scenarios.TokenCommandSilent, match="plaintext config file"):
+        scenarios.token_command_fetch(w, "WTCTL_LIVE_GITLAB_CONFIG_DIR")
 
 
 def test_the_token_command_does_not_see_the_callers_environment(
