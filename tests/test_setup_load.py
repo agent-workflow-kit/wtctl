@@ -446,9 +446,9 @@ def test_pre_create_and_post_remove_scripts_must_be_regular_blobs_of_the_commit(
         "pre-create": "bin/pre.sh",
         "post-remove": "bin/post.sh",
     }
-    # only the lookup is done here: the blob's id, not its bytes (todo #130)
+    # the blob's id and its bytes (the pre-create copy and the saved post-remove copy)
     assert loaded.script_files["pre-create"].blob == w.g("rev-parse", f"{ok}:bin/pre.sh")
-    assert not hasattr(loaded.script_files["pre-create"], "data")
+    assert loaded.script_files["pre-create"].data == b"#!/bin/sh\n"
     for files in (
         {".worktree": d, "bin/post.sh": "x"},  # pre-create missing
         {".worktree": d, "bin/pre.sh": ("link", "post.sh"), "bin/post.sh": "x"},  # symlink
