@@ -25,6 +25,7 @@ from . import (
     localbase,
     removal_content,
     removal_integrity,
+    removal_teardown,
     repobaseline,
 )
 from .context import Context
@@ -72,6 +73,7 @@ ORDER = (
     "stash",
     "unpushed_head",
     "unpushed_branches",
+    "teardown",
 )
 SHA = re.compile(r"[0-9a-f]{40}")
 # The integrity steps whose failure is what a half-deleted worktree looks like (its pointers or
@@ -101,6 +103,7 @@ class Status:
         self.baseline_current: baselinesvc.Baseline | None = None
         self.local_mode = False  # the record's repo is in local mode (no mirror, containment)
         self.ignored_deletions: dict[str, Any] | None = None  # local mode: ignored entries listed
+        self.teardown_first = False  # the record's teardown has pre-remove: in_use comes last
 
     # -- the checks ---------------------------------------------------------------------------
 
@@ -246,6 +249,7 @@ class Status:
                 links = linkcheck.verify_links(r, self.state)
             except WtctlError:
                 self.unplaced()
+                self.teardown()
                 return
             r = self.record = {**r, "dir_id": links.dir_id}
         if r["state"] in NOT_ACTIVE or r["dir_id"] is None:
@@ -263,6 +267,7 @@ class Status:
             self.skip_git_checks()
             if r["state"] == "partial" and check["details"][0]["step"] in PARTIAL_FALLBACK_STEPS:
                 self.partial_worktree_unlinked()
+                self.teardown()
             self.in_use()
             self.held(holder)
             return
@@ -318,6 +323,28 @@ class Status:
             self.warnings.append(
                 f"{_escape(r['path'])} changed while it was being checked ({exc.kind})"
             )
+            return
+        self.teardown()
+
+    def teardown(self) -> None:
+        """The ``teardown`` check (Teardown): runs no script and writes nothing. Only a record
+        whose teardown applies has it: a repo that is not opted in, an adopted record and a record
+        without scripts are reported as before. A human ``--skip-teardown`` of a dry run drops
+        it."""
+        r = self.record
+        if getattr(self.ctx.args, "skip_teardown", False):
+            return
+        settings = self.config.repo(r["repo"])
+        td = removal_teardown.Teardown.open(self.ctx, r, settings, warn=lambda _w: None)
+        if td is None:
+            return
+        problem = td.check()
+        self.teardown_first = td.has_pre
+        self.checks["teardown"] = (
+            {"status": "pass", "details": []}
+            if problem is None
+            else {"status": "fail", "details": [problem.detail()]}
+        )
 
     def skip_git_checks(self) -> None:
         self.checks.setdefault("locked", removal_content.skipped())
@@ -457,6 +484,8 @@ class Status:
             return c.get(name, {}).get("status") == "fail"
 
         found: set[str] = set()
+        if failed("teardown"):
+            found.add("teardown")
         if r["object_type"] == "worktree" and r["admin_dir"] is None and r["state"] != "creating":
             found.add("main_worktree")
         if r["state"] in NOT_ACTIVE or failed("integrity"):
@@ -473,7 +502,12 @@ class Status:
             found.add("dirty")
         if any(failed(n) for n in UNPUSHED):
             found.add("unpushed")
-        for reason in REASONS:
+        # A record whose teardown has pre-remove checks in use after it (Remove order).
+        order = [x for x in REASONS if not (self.teardown_first and x == "in_use")]
+        order.append("teardown")
+        if self.teardown_first:
+            order.append("in_use")
+        for reason in order:
             if reason in found:
                 return False, reason
         # A partial record whose pointers are gone runs no git on purpose, so the checks that

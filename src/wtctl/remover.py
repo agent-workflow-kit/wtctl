@@ -17,6 +17,7 @@ TODO(#7): the record object comes from ``wtctl.record_view`` once list/show land
 
 from __future__ import annotations
 
+import contextlib
 import dataclasses
 import json
 import os
@@ -38,9 +39,11 @@ from . import (
     removal_delete,
     removal_integrity,
     removal_status,
+    removal_teardown,
     removalfs,
     worktrees,
 )
+from .bootstrapper import lease_ticker
 from .commands import status as status_cmd
 from .commands.create import record_object
 from .context import Context, Result
@@ -66,6 +69,7 @@ class Options:
     override_escalation: bool
     hook_flags: dict[str, list[str]]
     wait_idle: int = 0  # seconds
+    skip_teardown: bool = False  # human only: run no setup script, keep the reserved values
 
 
 def _escape(text: str) -> str:
@@ -126,6 +130,12 @@ class Remover:
         self.step6_full: dict[str, set[str]] = {}  # local mode: every detail seen at step 6
         self.audit_common: dict[str, Any] = {}
         self.ignored_deletions: dict[str, Any] | None = None  # local mode: the latest listing
+        # worktree setup (Teardown): None when no teardown applies to the record
+        self.td: removal_teardown.Teardown | None = None
+        self.pre_ran = False  # pre-remove ran: a later refusal is recorded on the reservation
+        self.td_closed = False  # the teardown ended (post-remove ran or was refused)
+        self.seen6: dict[str, set[str]] = {}  # what the latest re-check saw (step 8a is the base)
+        self.seen_full: dict[str, set[str]] = {}
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -153,12 +163,14 @@ class Remover:
         self.settings = self.config.repo(rec["repo"])
         self.local_mode = self.settings.local_mode
         self._status(rec)
+        self._open_teardown(rec)
         if rec["state"] == "partial" and rec["dir_id"] is None:
             rebound = self._rebind(rec)
             if rebound is None:
                 return self._finish_unplaced(rec)
             rec = self.rec = rebound
             self._status(rec)
+            self._open_teardown(rec)
         return self._normal(rec)
 
     def _resolved(self, rec: Record) -> None:
@@ -227,10 +239,13 @@ class Remover:
         err = baselinesvc.refusal(st.record, current, check["details"])
         raise WtctlError("refused", err.message, **{**err.fields, "checks": self.ordered()})
 
-    def _in_use(self, st: Status) -> None:
+    def _in_use(self, st: Status, *, scanner_only: bool = False) -> None:
+        """The in-use check. ``scanner_only``: a record whose ``pre-remove`` may stop what uses it
+        (Teardown) refuses here only when the scanner cannot run; a process found waits for the
+        check after the script (step 8c)."""
         st.in_use()
         check = st.checks["in_use"]
-        if check["status"] == "fail":
+        if check["status"] == "fail" and not scanner_only:
             raise self._refuse(
                 "in_use",
                 f"{st.record['id']} is in use by {len(check['details'])} process(es)",
@@ -260,10 +275,12 @@ class Remover:
             raise self._refuse("held", f"{st.record['id']} is held", details={"holders": holders})
         self.overridden.append("held")
 
-    def _gates(self, st: Status, *, recheck: bool) -> None:
+    def _gates(self, st: Status, *, recheck: bool, in_use: bool = True) -> None:
+        """Steps 2 to 4 (the re-check of step 9, and of step 8a without the in-use check)."""
         self._links(st)
         self._baseline(st)
-        self._in_use(st)
+        if in_use:
+            self._in_use(st, scanner_only=self._pre_first and not recheck)
         self._held(st, recheck=recheck)
 
     # -- the normal flow ----------------------------------------------------------------------
@@ -310,10 +327,115 @@ class Remover:
         self._status(fresh)
         return fresh
 
+    # -- worktree setup: the teardown --------------------------------------------------------
+
+    def _open_teardown(self, rec: Record) -> None:
+        """The teardown that applies to the record, if any (a repo that is not opted in, an adopted
+        record and a throwaway have none: their removal is unchanged). The current declaration of
+        a usable worktree is read now, for the order; the checks read it again."""
+        self.td = removal_teardown.Teardown.open(
+            self.ctx, rec, self.settings, warn=self.warnings.append
+        )
+
+    @property
+    def _runs_teardown(self) -> bool:
+        """A teardown runs: one applies and a human did not pass ``--skip-teardown``."""
+        return self.td is not None and not self.o.skip_teardown
+
+    @property
+    def _pre_first(self) -> bool:
+        """The remove order of Teardown: the record's teardown has a ``pre-remove`` command, so
+        the in-use check moves after it."""
+        return self._runs_teardown and self.td is not None and self.td.has_pre
+
+    def _teardown_gate(self) -> None:
+        """The ``teardown`` check (after the content checks: ``held``, ``dirty``, ``unpushed``
+        refuse first). ``--force`` overrides none of it."""
+        td = self.td
+        if td is None or not self._runs_teardown:
+            return
+        problem = td.check()
+        if problem is None:
+            self.checks["teardown"] = {"status": "pass", "details": []}
+            return
+        self.checks["teardown"] = {"status": "fail", "details": [problem.detail()]}
+        raise self._refuse(
+            "teardown",
+            f"{self.rid}: the teardown was refused ({problem.text()}); fix the cause, or a human "
+            "can pass --skip-teardown",
+            details={"cause": problem.cause},
+        )
+
+    def _teardown_lines(self) -> list[str]:
+        """What the confirmation shows of the teardown: the commands that will run."""
+        if not self._runs_teardown or self.td is None:
+            return []
+        return [f"  teardown runs {line}" for line in self.td.shown()]
+
+    def _pre_remove(self) -> None:
+        """Steps 8a and 8b, for a record whose teardown has ``pre-remove``: the checks again,
+        immediately before the script (holding the record lease only), then the script. Anything
+        new since step 6 refuses as in step 9. The comparison base of step 9 is this step's."""
+        td = self.td
+        assert td is not None
+        self._check_lease()
+        self._recheck(in_use=False)
+        self._adopt_seen()
+        self._teardown_gate()
+        self._refresh_copies()
+        self._check_lease()
+        self._run_pre(td)
+
+    def _run_pre(self, td: removal_teardown.Teardown) -> None:
+        """Step 8b: ``pre-remove``. A failure (a non-zero exit, a timeout, a script that could not
+        start) refuses ``teardown`` with the worktree kept; the teardown stays ``failed`` and
+        ``last_refusal`` says why, whatever the script already did."""
+        td.mark_running()
+        self.pre_ran = True
+        try:
+            result = td.run("pre-remove", lease_ticker(self.rlease))
+        except BaseException:
+            if not self.rlease.lost:
+                td.mark_failed()
+            raise
+        if self.rlease.lost:
+            raise WtctlError("busy", f"the lease on {self.rid} was lost during pre-remove")
+        td.mark_failed()  # stays failed until post-remove has run
+        if not result.ok:
+            self.state.set_last_refusal(self.rid, "teardown")
+            detail = {"cause": removal_teardown.SCRIPT_FAILED, "name": None, "file": None}
+            self.checks["teardown"] = {"status": "fail", "details": [detail]}
+            raise self._refuse(
+                "teardown",
+                f"{self.rid}: the pre-remove script failed ({result.reason()}); the worktree was "
+                "kept",
+                details={"cause": removal_teardown.SCRIPT_FAILED},
+            )
+
+    def _note_refusal(self, exc: WtctlError) -> None:
+        """A refusal or failure after ``pre-remove`` ran: the reservation says so (the teardown is
+        ``failed``, ``last_refusal`` holds the reason of a refusal); a later ``remove`` runs the
+        teardown again. Nothing is written after a lost lease: the record is another's then."""
+        if not self.pre_ran or self.td_closed or self.rlease.lost:
+            return
+        reason = exc.fields.get("reason") if exc.code == "refused" else None
+        try:
+            self.state.set_teardown(
+                self.rid,
+                "failed",
+                (self.state.reservation(self.rid) or {"results": []})["results"],
+            )
+            if reason is not None:
+                self.state.set_last_refusal(self.rid, str(reason))
+        except Exception:  # noqa: BLE001 - the refusal itself is what the caller reports
+            pass
+
     def _normal(self, rec: Record) -> Result:
-        rec = self._await_located(rec)
+        if not self._pre_first:  # a record with pre-remove waits after that script (step 8c)
+            rec = self._await_located(rec)
         if self._pointers_gone(rec):
-            rec = self._await_partial(rec)
+            if not self._pre_first:
+                rec = self._await_partial(rec)
             if self._pointers_gone(rec):
                 return self._finish_partial(rec)
         st = self.st
@@ -325,6 +447,7 @@ class Remover:
             )
         self._fetch()
         self._content()
+        self._teardown_gate()
         self._confirm_normal()
         self._pre_hooks()
         return self._delete_normal()
@@ -460,6 +583,7 @@ class Remover:
         lines += [output.escape_control(x) for x in listing]
         if self.overridden:
             lines.append(f"  --force overrides: {', '.join(self.overridden)}")
+        lines += self._teardown_lines()
         lines += [f"  warning: {w}" for w in self.warnings]
         return "\n".join(lines)
 
@@ -544,15 +668,18 @@ class Remover:
 
     # -- step 9 to 11 -------------------------------------------------------------------------
 
-    def _recheck(self) -> Status:
+    def _recheck(self, *, in_use: bool = True) -> Status:
         """Step 9 before any deletion: the checks again, under the per-clone lease. A failure
         that is new since step 6 refuses even under ``--force``. After a wait for a process
-        (``self.waited``), every step 6 check runs again first."""
+        (``self.waited``), every step 6 check runs again first. Step 8a runs it too, without the
+        in-use check and without the per-clone lease; ``seen6`` and ``seen_full`` then hold what
+        it saw, the base of step 9 (:meth:`_adopt_seen`)."""
         st = Status(self.ctx, self._fresh_record())
         st.git = self.git
         st.budget = self.budget
         st.checks = self.checks  # a refusal shows the re-check's results
-        self._gates(st, recheck=True)
+        self._gates(st, recheck=True, in_use=in_use)
+        self.seen6 = {"held": _details_key(self.checks["held"]["details"])}
         for w in st.warnings:
             if w not in self.warnings:
                 self.warnings.append(w)
@@ -574,10 +701,13 @@ class Remover:
             ) from exc
         new = False
         shown = dict(self.checks)
+        self.seen6["nested_repos"] = _details_key(sub_dirty)
+        self.seen6["unpushed_head"] = _details_key(sub_unpushed)
         for name in RECHECKED:
             res = results[name]
             if res["status"] not in ("pass", "fail"):
                 raise WtctlError("internal", f"the check {name} could not run at the re-check")
+            self.seen6[name] = _details_key(res["details"])
             added = [
                 d for d in res["details"] if json.dumps(d, sort_keys=True) not in self.step6[name]
             ]
@@ -586,6 +716,7 @@ class Remover:
                 shown[name] = {"status": "fail", "details": added}
         if self.local_mode:  # the whole check, not only its submodule findings
             sub_dirty = nested["details"]
+            self.seen_full["nested_repos"] = _details_key(sub_dirty)
         added = [
             d
             for d in sub_dirty
@@ -620,6 +751,13 @@ class Remover:
             self._recheck_containment(inp, head)
         return st
 
+    def _adopt_seen(self) -> None:
+        """Step 8a passed: step 9 compares its checks with what step 8a saw, not with step 6, so
+        whatever appeared since (``pre-remove``'s own output included) refuses, also under
+        ``--force``. What step 8a saw is a subset of step 6's (anything new refused)."""
+        self.step6.update(self.seen6)
+        self.step6_full.update(self.seen_full)
+
     def _recheck_containment(self, inp: removal_content.Inputs, head: str) -> None:
         """Local mode, step 9: the base is read again (``inp`` holds the new reading) and
         ``unpushed_head`` and ``unpushed_branches`` run again; anything step 6 did not report
@@ -637,6 +775,7 @@ class Remover:
                 for d in res["details"]
                 if json.dumps(d, sort_keys=True) not in self.step6_full[name]
             ]
+            self.seen_full[name] = _details_key(res["details"])
             if added:
                 new[name] = {"status": "fail", "details": added}
         if new:
@@ -680,6 +819,27 @@ class Remover:
                 f"{self.rid} changed while it was waited for: new findings",
             )
 
+    def _fresh_status(self) -> Status:
+        st = Status(self.ctx, self._fresh_record())
+        st.git = self.git
+        st.budget = self.budget
+        st.checks = self.checks
+        st.warnings = self.warnings
+        return st
+
+    def _refresh_copies(self) -> None:
+        assert self.td is not None
+        try:
+            self.td.refresh_store()
+        except (OSError, removal_teardown.ScriptRefused) as exc:
+            problem = removal_teardown.Problem(
+                removal_teardown.DECLARATION_INVALID, f"the script copies cannot be saved: {exc}"
+            )
+            self.checks["teardown"] = {"status": "fail", "details": [problem.detail()]}
+            raise self._refuse(
+                "teardown", f"{self.rid}: {problem.text()}", details={"cause": problem.cause}
+            ) from None
+
     def _fresh_record(self) -> Record:
         rec = self.state.get_record(self.rid)
         if rec is None or rec["state"] not in LIVE_STATES:
@@ -688,11 +848,31 @@ class Remover:
 
     def _delete_normal(self) -> Result:
         rec = self.rec
-        # before the clone lease: it is never held waiting
-        self.waited = self.idle.wait(rec, self._check_lease)
+        if self._pre_first:  # steps 8a to 8c; later refusals are noted on the reservation
+            self._pre_remove()
+            try:
+                return self._delete_locked(rec, wait_after_pre=True)
+            except WtctlError as exc:
+                self._note_refusal(exc)
+                raise
+        return self._delete_locked(rec, wait_after_pre=False)
+
+    def _delete_locked(self, rec: Record, *, wait_after_pre: bool) -> Result:
+        if wait_after_pre:
+            # step 8c: the wait belongs here, with no lease but the record's; then the in-use check
+            self.waited = self.idle.wait(rec, self._check_lease)
+            self._in_use(self._fresh_status())
+        else:
+            # before the clone lease: it is never held waiting
+            self.waited = self.idle.wait(rec, self._check_lease)
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             st9 = self._recheck()
             rec = st9.record
+            if self._runs_teardown and not wait_after_pre and self.td is not None:
+                # a teardown with only post-remove: its checks run again and its script copy is
+                # read from the worktree now, while the worktree exists
+                self._teardown_gate()
+                self._refresh_copies()
             plan = self._plan_branch(rec)
             prepared = self._prepare_audits(rec, plan)
             admin = removal_delete.admin_check(self.state, rec, self.del_budget)
@@ -797,7 +977,8 @@ class Remover:
         for name in ("integrity", "locked", "baseline", "fetch", "held"):
             self.checks[name] = removal_content.skipped()
         self.checks.update(removal_content.not_run())
-        self._in_use(self.st)
+        self._in_use(self.st, scanner_only=self._pre_first)
+        self._teardown_gate()
         plan = self._plan_unplaced(rec)
         shown = [_escape(rec["path"])]
         self._confirm(
@@ -805,11 +986,13 @@ class Remover:
                 [
                     f"finish removing {rec['name']}: the admin entry and the branch only; "
                     f"{shown[0]} is not verified and is left untouched",
+                    *self._teardown_lines(),
                     *self.warnings,
                 ]
             )
         )
         self._pre_hooks()
+        self._stored_pre_remove()
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             rec = self._fresh_record()
             admin = removal_delete.admin_check(self.state, rec, self.del_budget)
@@ -858,11 +1041,22 @@ class Remover:
             raise self._unlinked(f"{_escape(rec['path'])} is not the recorded remaining path")
         self._locked_gate(rec, st.checks["locked"])
         st.skip_git_checks()
-        self._in_use(st)
+        self._in_use(st, scanner_only=self._pre_first)
         st.checks["held"] = {"status": "skipped", "details": []}
+        self._teardown_gate()
         entries = self._remaining_listing(rec)
-        self._confirm("\n".join([f"finish removing {rec['name']}", *entries, *self.warnings]))
+        self._confirm(
+            "\n".join(
+                [
+                    f"finish removing {rec['name']}",
+                    *entries,
+                    *self._teardown_lines(),
+                    *self.warnings,
+                ]
+            )
+        )
         self._pre_hooks()
+        self._stored_pre_remove()
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             again = Status(self.ctx, self._fresh_record())  # the hooks and the prompt took time
             again.budget = self.budget
@@ -887,6 +1081,25 @@ class Remover:
             self._check_lease()
             self._late_audit(rec, prepared.ok, "remove")
         return self._finish(rec, False, plan.kept_reason)
+
+    def _stored_pre_remove(self) -> None:
+        """A ``partial`` record without git pointers, or an unplaced one: after the global hooks,
+        ``pre-remove`` runs from the stored command in a private directory, the checks of the
+        teardown again first. The in-use check after it is the only one that refuses, and where
+        ``--wait-idle`` waits. Nothing else changed: no content check ran for these records."""
+        if not self._pre_first:
+            return
+        td = self.td
+        assert td is not None
+        self._check_lease()
+        self._teardown_gate()
+        self._run_pre(td)
+        try:
+            self.waited = self.idle.wait(self.rec, self._check_lease)
+            self._in_use(self._fresh_status())
+        except WtctlError as exc:
+            self._note_refusal(exc)
+            raise
 
     def _locked_gate(self, rec: Record, lock: dict[str, Any]) -> None:
         """Nothing overrides the lock of the admin entry, finishing a partial record included."""
@@ -1261,6 +1474,7 @@ class Remover:
         except WtctlError:
             self._set_last_error(rec, "deleted; the record could not be marked removed")
             raise
+        self._teardown_post()
         out = record_object(removed, self.state.bootstrap_summary(removed["id"]))
         payload = hooks.build_payload(
             "post-remove",
@@ -1309,6 +1523,57 @@ class Remover:
             data["ignored_deletions"] = self.ignored_deletions
         human = f"removed {removed['name']} ({_escape(removed['path'])})"
         return Result(data, human=human)
+
+    # -- the end of the teardown (after the record is `removed`) -------------------------------
+
+    def _teardown_post(self) -> None:
+        """``post-remove`` runs after the worktree is deleted, from the saved copy in a private
+        directory, with the reserved values. It never fails the command: a refusal of the checks
+        that need no worktree (``value_in_main``, ``variables_changed``) or a failing script warns,
+        records ``teardown: failed`` and keeps the reservation. TODO(#133): release the
+        reservation after a ``done`` teardown (a never-started one is released here)."""
+        td = self.td
+        self.td_closed = True
+        if td is None:
+            with contextlib.suppress(Exception):  # setup never started: nothing can use values
+                self.state.release_unstarted(self.rid)
+            return
+        try:
+            if self.o.skip_teardown:
+                td.mark_skipped()
+                return
+            if td.has_post:
+                problem = td.check_post()
+                if problem is not None:
+                    td.mark_failed()
+                    self.warnings.append(
+                        f"post-remove was not run: the teardown was refused ({problem.text()}); "
+                        "the reserved values are kept"
+                    )
+                    return
+                td.mark_running()
+                result = td.run("post-remove", lease_ticker(self.rlease))
+                if self.rlease.lost:
+                    self.warnings.append(
+                        "post-remove was stopped: the lease on the record was lost"
+                    )
+                    return
+                if not result.ok:
+                    td.mark_failed()
+                    self.warnings.append(
+                        f"the post-remove script failed ({result.reason()}); the teardown is "
+                        "failed and the reserved values are kept"
+                    )
+                    return
+            td.mark_complete()
+            self.state.set_last_refusal(self.rid, None)
+        except Exception as exc:  # noqa: BLE001 - the worktree is gone; report, keep the values
+            self.warnings.append(
+                f"the teardown could not be finished ({type(exc).__name__}); the reserved values "
+                "are kept"
+            )
+            with contextlib.suppress(Exception):
+                td.mark_failed()
 
     # -- log ----------------------------------------------------------------------------------
 
@@ -1363,4 +1628,5 @@ def parse_options(ctx: Context) -> Options:
         force=a.force,
         override_escalation=a.override_escalation,
         hook_flags=hook_flags,
+        skip_teardown=bool(getattr(a, "skip_teardown", False)),
     )
