@@ -299,12 +299,15 @@ class CopyStore:
         target = self._dir(record_id, event)
         _prepare_dir(self.root)
         _prepare_dir(self.root / record_id)
+        old = self.root / record_id / f".{event}.old"
+        if not os.path.lexists(target) and os.path.isdir(old) and not os.path.islink(old):
+            # A crash left only the aside copy: put it back before anything can delete it.
+            os.rename(old, target)
         fresh = self.root / record_id / f".{event}.new"
         shutil.rmtree(fresh, ignore_errors=True)
         try:
             fresh.mkdir(mode=0o700)
             _write_below(str(fresh), rel, data, 0o700)
-            old = self.root / record_id / f".{event}.old"
             shutil.rmtree(old, ignore_errors=True)
             had_old = False
             try:

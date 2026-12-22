@@ -10,6 +10,8 @@ import os
 import signal
 import stat
 import sys
+import threading
+import time
 from collections.abc import Iterator
 from pathlib import Path
 from types import SimpleNamespace as NS
@@ -357,6 +359,37 @@ def test_a_script_that_ignores_sigterm_is_killed_at_the_end_of_the_grace_after_a
     assert r.stopped and r.duration_ms < 10000
 
 
+def test_a_second_signal_during_the_grace_still_kills_the_group(tmp_path: Path) -> None:
+    ready = tmp_path / "ready"
+    code = (
+        "import signal, time, pathlib; signal.signal(signal.SIGTERM, signal.SIG_IGN); "
+        f"pathlib.Path({str(ready)!r}).write_text('x'); time.sleep(60)"
+    )
+    seen: list[int] = []
+    done = threading.Event()
+
+    def signaller() -> None:
+        # The script now ignores SIGTERM: stop wtctl, then signal it again mid-grace.
+        while not ready.exists() and not done.is_set():
+            time.sleep(0.05)
+        for _ in range(2):
+            os.kill(os.getpid(), signal.SIGTERM)
+            if done.wait(0.5):
+                return
+
+    thread = threading.Thread(target=signaller, daemon=True)
+    thread.start()
+    t0 = time.monotonic()
+    try:
+        with pytest.raises(SystemExit):
+            run(code, tmp_path, on_start=seen.append, term_grace=30)
+    finally:
+        done.set()
+        thread.join(5)
+    assert not alive(seen[0])
+    assert time.monotonic() - t0 < 15  # killed by the second signal, not left to the 60 s sleep
+
+
 def test_a_bootstrap_style_run_step_still_kills_at_once_on_a_stop(tmp_path: Path) -> None:
     marker = tmp_path / "marker"
     res = gateway.run_step(
@@ -538,6 +571,14 @@ def test_removing_a_record_deletes_its_copies_only(store: CopyStore) -> None:
     assert store.load("wt-bbbbbbbb", "pre-remove", "d.sh") == b"b"
 
 
+def test_removing_a_record_also_deletes_an_aside_copy(store: CopyStore) -> None:
+    store.save(RID, "pre-remove", "d.sh", b"a")
+    base = store.root / RID
+    os.rename(base / "pre-remove", base / ".pre-remove.old")
+    store.remove(RID)
+    assert not base.exists()
+
+
 def test_a_planted_symlink_in_a_saved_copy_is_not_followed(
     store: CopyStore, tmp_path: Path
 ) -> None:
@@ -587,6 +628,27 @@ def test_a_replacement_whose_second_rename_fails_keeps_the_old_copy(
     monkeypatch.setattr(os, "rename", real)
     assert store.load(RID, "pre-remove", "d.sh") == b"old"
     assert sorted(p.name for p in (store.root / RID).iterdir()) == ["pre-remove"]
+
+
+def test_a_save_that_fails_after_a_crash_left_only_the_aside_copy_restores_it(
+    store: CopyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save(RID, "pre-remove", "d.sh", b"old")
+    base = store.root / RID
+    os.rename(base / "pre-remove", base / ".pre-remove.old")  # crash; no load happens first
+    real = os.rename
+
+    def flaky(src: Any, dst: Any) -> None:
+        if Path(src).name == ".pre-remove.new":  # the fresh copy into place
+            raise OSError("boom")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", flaky)
+    with pytest.raises(OSError):
+        store.save(RID, "pre-remove", "d.sh", b"new")
+    monkeypatch.setattr(os, "rename", real)
+    assert (base / "pre-remove" / "d.sh").read_bytes() == b"old"
+    assert sorted(p.name for p in base.iterdir()) == ["pre-remove"]
 
 
 def test_a_copy_left_aside_by_a_crashed_replacement_is_still_loaded_and_replaced(

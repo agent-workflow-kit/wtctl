@@ -827,12 +827,15 @@ def _term_then_kill(proc: subprocess.Popen[bytes], grace: float) -> None:
     """SIGTERM the group of ``proc``, wait up to ``grace`` seconds for it to empty, then SIGKILL."""
     _term_group(proc.pid)
     end = time.monotonic() + grace
-    while time.monotonic() < end:
-        proc.poll()
-        if proc.returncode is not None and _group_empty(proc.pid):
-            return
-        time.sleep(_TICK)
-    _kill_group(proc.pid)
+    try:
+        while time.monotonic() < end:
+            proc.poll()
+            if proc.returncode is not None and _group_empty(proc.pid):
+                return
+            time.sleep(_TICK)
+    finally:
+        # Also on a second signal (SystemExit/KeyboardInterrupt) during the grace: never orphan it.
+        _kill_group(proc.pid)
 
 
 def _raise_system_exit(signum: int, _frame: object) -> None:
