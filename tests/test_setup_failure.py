@@ -27,7 +27,6 @@ from tests.test_setup_create_scripts import (
 from tests.test_setup_create_validate import opt_in
 from tests.test_step_runner import wait_gone
 from wtctl import setupcreate, setupenv
-from wtctl import state as state_mod
 from wtctl.commands.create import Creator
 
 REPORT = """#!/bin/sh
@@ -376,18 +375,28 @@ def test_a_lost_record_lease_runs_no_teardown(
         {POST: "#!/bin/sh\nexit 1\n", DOWN: down_body(out)},
     )
     real = setupcreate.CreateScripts.post_create
+    real_tick = Creator._script_tick
+    leases: list[Any] = []
+
+    def spy_tick(self: Any, rlease: Any, clone_lease_: Any) -> Any:
+        leases.append(rlease)
+        return real_tick(self, rlease, clone_lease_)
 
     def then_lose(self: Any, record: Any, wt: Any, on_tick: Any) -> Any:
         result = real(self, record, wt, on_tick)
-        monkeypatch.setattr(state_mod.Lease, "lost", True, raising=False)
+        leases[-1].lost = True  # another invocation owns the record now
         return result
+
+    monkeypatch.setattr(Creator, "_script_tick", spy_tick)
 
     monkeypatch.setattr(setupcreate.CreateScripts, "post_create", then_lose)
     r = w.create(capsys, "--name", "lost")
-    d = details(r)
-    assert d["stage"] == "post-create" and d["teardown"] == {"state": "none", "results": []}
-    assert not list(out.glob("*.txt"))
-    assert reservation(w)["teardown"] == "none"
+    # the bootstrap step stores nothing after a lost lease; the record stays `creating`
+    assert r.code != 0, r.out
+    assert not list(out.glob("*.txt"))  # no teardown: another invocation owns the record
+    held = reservation(w)
+    assert held["teardown"] == "none" and held["started"] == 1
+    assert [x["state"] for x in w.records()] == ["creating"]
 
 
 # -- the baseline stage: pre-remove before the unwind, post-remove after -----------------------
