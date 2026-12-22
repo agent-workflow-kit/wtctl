@@ -22,6 +22,7 @@ from . import (
     fsafe_child,
     inuse,
     linkcheck,
+    localbase,
     removal_content,
     removal_integrity,
     repobaseline,
@@ -98,6 +99,7 @@ class Status:
         self.by_design_skipped = False  # content checks not run on purpose (a partial record)
         self.directory_gone = False  # a partial record whose remaining path no longer exists
         self.baseline_current: baselinesvc.Baseline | None = None
+        self.local_mode = False  # the record's repo is in local mode (no mirror, containment)
 
     # -- the checks ---------------------------------------------------------------------------
 
@@ -193,7 +195,11 @@ class Status:
 
     def fetch(self) -> tuple[Mirror | None, Tips | None]:
         """Refresh the mirror, waiting at most 5 s for the per-clone lease (never ``busy``). A
-        record made without a remote has no mirror: ``(None, None)``, nothing counts as pushed."""
+        record made without a remote has no mirror: ``(None, None)``, nothing counts as pushed. In
+        local mode the mirror is never created, refreshed or read: ``checks.fetch`` is skipped."""
+        if self.local_mode:
+            self.checks["fetch"] = {"status": "skipped", "details": []}
+            return None, None
         if self.record["remote"] is None:
             return None, None
         try:
@@ -270,6 +276,7 @@ class Status:
                 + (f" ({_escape(r['last_error'])})" if r["last_error"] else "")
             )
         settings = self.config.repo(r["repo"])
+        self.local_mode = settings.local_mode
         git = with_filters(self.git, settings.allow_filters, ctx.gateway, self.warnings.append)
         mirror, tips = self.fetch()
         if "fetch" not in self.checks:
@@ -286,6 +293,11 @@ class Status:
             budget=self.budget,
             warnings=self.warnings,
         )
+        if self.local_mode:
+            inp.local = localbase.Containment(
+                self.git, r["common_dir"], localbase.read_base(self.git, r, settings)
+            )
+            inp.no_remote = settings.remote is None or r["remote"] is None
         try:
             self.checks.update(removal_content.run_all(inp))
         except fsafe.FsafeError as exc:
@@ -468,6 +480,7 @@ class Status:
             v["status"] in ("skipped", "unavailable")
             for name, v in c.items()
             if not (self.by_design_skipped and name != "in_use")
+            and not (self.local_mode and name == "fetch")  # skipped on purpose in local mode
         )
         if unknown or failed("fetch"):
             return None, None
@@ -495,29 +508,35 @@ class Status:
 
 
 def require_removal_supported(config: Any, record: dict[str, Any]) -> None:
-    """Refuse a worktree of a repo configured ``remote: null``, whatever ``--force`` says.
+    """Refuse a record made without a remote whose repo has one now, whatever ``--force`` says.
 
-    Such a repo has no remote, so the pushed test cannot apply, and the containment test of local
-    mode is not implemented yet: nothing may be removed on the strength of a test that cannot
-    run. A refusal here changes nothing.
+    The pushed test would run against a remote this worktree never had (Local mode, Changing the
+    mode). A repo configured ``remote: null`` is supported: its worktrees are judged by
+    containment in the local base. A refusal here changes nothing.
     """
-    # TODO(#120): remove this guard when removal checks containment in the local base.
     if record["object_type"] != "worktree":
         return
     remote = config.repo(record["repo"]).remote
     if remote is not None and record["remote"] is None:
-        # made without a remote, the repo has one now: the pushed test would run against a
-        # remote this worktree never had; --force does not override and no mirror is built
+        # made without a remote, the repo has one now: --force does not override and no mirror
+        # is built
         raise WtctlError(
             "remote_mismatch",
             f"{record['id']} was made without a remote, but repos.{record['repo']} has remote "
             f"{remote!r} now: restore remote: null to remove it, or run forget",
             details={"cause": "no_remote"},
         )
-    if remote is None:
+
+
+def require_merged_head_allowed(
+    config: Any, record: dict[str, Any], merged_head: str | None
+) -> None:
+    """``--merged-head`` exits 2 in local mode: only containment permits removal or branch
+    deletion (Local mode, Removal in local mode)."""
+    if merged_head is not None and config.repo(record["repo"]).local_mode:
         raise UsageError(
-            f"repos.{record['repo']} has no remote (remote: null): status and removal of its "
-            "worktrees need the local-base containment check, which is not implemented yet"
+            f"--merged-head cannot be used for {record['repo']}: it is in local mode, where only "
+            "containment in the local base permits removal"
         )
 
 
@@ -526,6 +545,8 @@ def build(
 ) -> dict[str, Any]:
     """The ``status`` object of ``record`` (docs/interface.md, ``status``)."""
     require_removal_supported(ctx.config, record)
+    if record["object_type"] == "worktree":
+        require_merged_head_allowed(ctx.config, record, merged_head)
     st = Status(ctx, record)
     if record["object_type"] == "throwaway":
         st.throwaway()
@@ -534,4 +555,4 @@ def build(
     return st.result()
 
 
-__all__ = ["Status", "build", "require_removal_supported"]
+__all__ = ["Status", "build", "require_merged_head_allowed", "require_removal_supported"]

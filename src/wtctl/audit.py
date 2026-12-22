@@ -98,6 +98,13 @@ AUDIT_INPUTS: Mapping[str, frozenset[str]] = {
     "admin_entry_delete": frozenset({"admin_entry", "head", "branch", "tip"}),
 }
 
+# Keys that only a local-mode removal adds (Local mode, JSON compatibility): the base ref that
+# containment was checked against and its tip. TODO(#121): ``ignored_deleted`` for ``remove``.
+AUDIT_OPTIONAL_INPUTS: Mapping[str, frozenset[str]] = {
+    "remove": frozenset({"base", "base_sha"}),
+    "branch_delete": frozenset({"base", "base_sha"}),
+}
+
 MAX_LINE_BYTES = 32 * 1024  # including the newline
 MAX_DECISION_IDS = 32
 _RECORD_BUDGET = 256 * 1024  # characters of text sanitized per record; the rest is dropped
@@ -108,6 +115,7 @@ _LIMITS = ((4096, 1000, 8), (512, 100, 6), (128, 20, 4))
 REDACTED = "[redacted]"
 
 _ID_RE = re.compile(r"wt-[a-z2-7]{8}")
+_SHA = re.compile(r"[0-9a-f]{40}")
 _REPO_RE = re.compile(
     r"[a-z0-9](?:[a-z0-9-]*[a-z0-9])?(?:\.[a-z0-9](?:[a-z0-9-]*[a-z0-9])?)*(?::[0-9]{1,5})?"
     r"(?:/(?!\.\.?(?:/|$))[A-Za-z0-9._-]+)+"
@@ -523,10 +531,20 @@ class Journal:
             or "\n" in target_path
         ):
             raise _internal(f"invalid target path {str(target_path)[:80]!r}")
-        if not isinstance(inputs, Mapping) or set(inputs) != AUDIT_INPUTS[action]:
+        required = AUDIT_INPUTS[action]
+        optional = AUDIT_OPTIONAL_INPUTS.get(action, frozenset())
+        if not isinstance(inputs, Mapping) or not required <= set(inputs) <= required | optional:
             raise _internal(
-                f"audit inputs for {action} must be exactly {sorted(AUDIT_INPUTS[action])}"
+                f"audit inputs for {action} must be exactly {sorted(required)}"
+                + (f" plus any of {sorted(optional)}" if optional else "")
             )
+        if "base" in inputs and not (inputs["base"] is None or isinstance(inputs["base"], str)):
+            raise _internal("audit input base must be a string or null")
+        if "base_sha" in inputs and not (
+            inputs["base_sha"] is None
+            or (isinstance(inputs["base_sha"], str) and _SHA.fullmatch(inputs["base_sha"]))
+        ):
+            raise _internal("audit input base_sha must be a sha or null")
         if action == "clone_accept":
             anchors = inputs["anchors"]
             if not isinstance(anchors, list | tuple) or not anchors:

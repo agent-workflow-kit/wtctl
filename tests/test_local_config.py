@@ -1,7 +1,7 @@
 """Local mode config in the commands (issues #117, #118, #119).
 
-``validate`` checks the config; ``local_mode`` alone changes no removal yet (create in local
-mode: ``test_local_create``; a repo with no remote: ``test_no_remote``).
+``validate`` checks the config (create in local mode: ``test_local_create``; a repo with no
+remote: ``test_no_remote``; removal: ``test_local_removal``).
 """
 
 from __future__ import annotations
@@ -37,7 +37,9 @@ def _write(w: CW, repos: dict[str, object]) -> str:
     return str(path)
 
 
-def test_local_mode_alone_changes_no_removal(capsys: pytest.CaptureFixture[str], world: CW) -> None:
+def test_local_mode_refuses_a_pushed_but_unmerged_worktree(
+    capsys: pytest.CaptureFixture[str], world: CW
+) -> None:
     world.repo_cfg["local_mode"] = True
     made = world.create(capsys, "--name", "n")
     assert made.code == 0, made.err
@@ -45,9 +47,10 @@ def test_local_mode_alone_changes_no_removal(capsys: pytest.CaptureFixture[str],
     pushed = world.commit("work", tree)
     world.g(["push", "-q", "origin", "HEAD"], tree)
     assert world.g(["rev-list", "--count", f"main..{pushed}"]) != "0"  # not in the local base
-    # pushed but unmerged is still removable today; #120 flips this to a refusal
-    removed = world.cli(capsys, "remove", made.json()["record"]["id"], "--yes")
-    assert removed.code == 0, (removed.out, removed.err)
+    refused = world.cli(capsys, "remove", made.json()["record"]["id"], "--yes")
+    assert refused.code == 20, (refused.out, refused.err)
+    assert refused.json()["error"]["reason"] == "unpushed"
+    assert tree.is_dir()
 
 
 # -- validate ---------------------------------------------------------------------------
@@ -77,8 +80,9 @@ def test_validate_warns_for_local_mode_without_a_base(
         ("local_mode_no_base", "repos.h.example/o/b.base"),
     ]
     assert "warning: repos.h.example/o/a.base: " in r.err
-    for warning in r.json()["warnings"]:  # #120 restores the unqualified wording
-        assert "does not apply local mode yet" in warning["message"]
+    for warning in r.json()["warnings"]:
+        assert "cannot be removed without --force" in warning["message"]
+        assert "yet" not in warning["message"]
 
 
 def test_refused_repo_does_not_break_other_repos(

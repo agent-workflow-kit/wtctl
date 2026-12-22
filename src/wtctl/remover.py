@@ -31,6 +31,7 @@ from . import (
     hooks,
     idlewait,
     linkcheck,
+    localbase,
     reconcile_probe,
     removal_content,
     removal_delete,
@@ -91,6 +92,7 @@ class Plan:
     tip: str | None = None
     delete: bool = False
     kept_reason: str | None = None
+    base: localbase.Base | None = None  # local mode: the base the tip was found contained in
 
 
 class Remover:
@@ -117,6 +119,11 @@ class Remover:
         self.flipped = False  # this command moved the record to `partial`
         self.idle = idlewait.IdleWait(ctx, opts.wait_idle)
         self.waited = False  # the wait before step 9 found a process
+        self.local_mode = False  # the repo is in local mode: containment, no mirror
+        self.contain: localbase.Containment | None = None  # the latest reading of the base
+        self.head_contained = False  # HEAD was contained in the base at step 9
+        self.step6_full: dict[str, set[str]] = {}  # local mode: every detail seen at step 6
+        self.audit_common: dict[str, Any] = {}
 
     # -- entry --------------------------------------------------------------------------------
 
@@ -139,8 +146,10 @@ class Remover:
 
     def _locked(self, rec: Record) -> Result:
         removal_status.require_removal_supported(self.config, rec)
+        removal_status.require_merged_head_allowed(self.config, rec, self.o.merged_head)
         self._resolved(rec)
         self.settings = self.config.repo(rec["repo"])
+        self.local_mode = self.settings.local_mode
         self._status(rec)
         if rec["state"] == "partial" and rec["dir_id"] is None:
             rebound = self._rebind(rec)
@@ -324,6 +333,9 @@ class Remover:
         return self.st.mirror_for()
 
     def _fetch(self) -> None:
+        if self.local_mode:  # no mirror is created, refreshed or read
+            self.checks["fetch"] = removal_content.skipped()
+            return
         try:
             mirror = self._mirror()
             with self.state.lease(mirror.lease_name, wait=self.config.lease_wait_s) as lease:
@@ -354,7 +366,7 @@ class Remover:
         git = with_filters(
             self.git, self.settings.allow_filters, self.ctx.gateway, self.warnings.append
         )
-        return removal_content.Inputs(
+        inp = removal_content.Inputs(
             git=git,
             state=self.state,
             record=rec,
@@ -366,6 +378,16 @@ class Remover:
             budget=self.budget,
             warnings=self.warnings,
         )
+        if self.local_mode:  # the base is read again at every use: step 6, 9 and the waits
+            inp.local = self._containment(rec)
+            inp.no_remote = self.settings.remote is None or rec["remote"] is None
+        return inp
+
+    def _containment(self, rec: Record) -> localbase.Containment:
+        """The base as it is now, and containment in it."""
+        base = localbase.read_base(self.git, rec, self.settings)
+        self.contain = localbase.Containment(self.git, rec["common_dir"], base)
+        return self.contain
 
     def _content(self) -> None:
         inp = self._inputs(self.st)
@@ -393,11 +415,7 @@ class Remover:
         failed = [n for n in (*DIRTY, *UNPUSHED) if self.checks[n]["status"] == "fail"]
         if failed and not self.o.force:
             dirty = any(n in DIRTY for n in failed)
-            raise self._refuse(
-                "dirty" if dirty else "unpushed",
-                f"{self.rid} has "
-                + ("changes that would be lost" if dirty else "commits that are not pushed"),
-            )
+            raise self._refuse("dirty" if dirty else "unpushed", self._unpushed_message(dirty))
         self.overridden += failed
         self.overridden = [n for n in removal_status.FORCEABLE if n in self.overridden]
         self.step6_failed = {n: _details_key(self.checks[n]["details"]) for n in failed}
@@ -409,6 +427,24 @@ class Remover:
         self.step6["unpushed_head"] = _details_key(
             _submodule_details(self.checks["unpushed_head"]["details"])
         )
+        for name in ("nested_repos", "unpushed_head", "unpushed_branches"):
+            self.step6_full[name] = _details_key(self.checks[name]["details"])
+
+    def _unpushed_message(self, dirty: bool) -> str:
+        if dirty:
+            return f"{self.rid} has changes that would be lost"
+        if not self.local_mode:
+            return f"{self.rid} has commits that are not pushed"
+        text = f"{self.rid} has commits that are not contained in the local base"
+        if any(
+            d.get("branch") is None and d.get("sha") is not None
+            for d in self.checks["unpushed_branches"]["details"]
+        ):
+            text += (
+                "; a commit that no branch, tag or reflog keeps would be lost: tag the reported "
+                "sha or merge it into the base (a rescue branch does not clear it)"
+            )
+        return text
 
     # -- step 7 -------------------------------------------------------------------------------
 
@@ -535,8 +571,15 @@ class Remover:
             if added:
                 new = True
                 shown[name] = {"status": "fail", "details": added}
+        if self.local_mode:  # the whole check, not only its submodule findings
+            sub_dirty = nested["details"]
         added = [
-            d for d in sub_dirty if json.dumps(d, sort_keys=True) not in self.step6["nested_repos"]
+            d
+            for d in sub_dirty
+            if json.dumps(d, sort_keys=True)
+            not in (
+                self.step6_full["nested_repos"] if self.local_mode else self.step6["nested_repos"]
+            )
         ]
         if added:
             new = True
@@ -560,7 +603,37 @@ class Remover:
                 "details": [{"sha": head, "detail": "head_moved"}],
             }
             raise self._refuse("unpushed", f"HEAD of {self.rid} moved after the checks")
+        if self.local_mode:
+            self._recheck_containment(inp, head)
         return st
+
+    def _recheck_containment(self, inp: removal_content.Inputs, head: str) -> None:
+        """Local mode, step 9: the base is read again (``inp`` holds the new reading) and
+        ``unpushed_head`` and ``unpushed_branches`` run again; anything step 6 did not report
+        refuses, also under ``--force`` (a base reset, deleted, renamed or made symbolic since)."""
+        results = {
+            "unpushed_head": removal_content.unpushed_head(inp, head),
+            "unpushed_branches": removal_content.unpushed_branches(inp, head),
+        }
+        new: dict[str, dict[str, Any]] = {}
+        for name, res in results.items():
+            if res["status"] not in ("pass", "fail"):
+                raise WtctlError("internal", f"the check {name} could not run at the re-check")
+            added = [
+                d
+                for d in res["details"]
+                if json.dumps(d, sort_keys=True) not in self.step6_full[name]
+            ]
+            if added:
+                new[name] = {"status": "fail", "details": added}
+        if new:
+            self.checks.update(new)
+            raise self._refuse(
+                "unpushed",
+                f"{self.rid} is no longer contained in the local base: it changed after the checks",
+            )
+        assert inp.local is not None
+        self.head_contained = inp.local.contains(head).pushed
 
     def _content_after_wait(self, st: Status) -> None:
         """A process that was waited for may have written anything, also where step 9 does not
@@ -621,6 +694,7 @@ class Remover:
             outcome = removal_delete.delete_worktree(self.state, rec, self.del_budget)
             self._after_tree(outcome, rec, prepared)
             self._check_lease()
+            self._head_still_contained(rec, prepared)
             self._finish_admin(rec, prepared)
             self._check_lease()
             self._late_audit(rec, prepared.ok, "remove")  # before the branch is touched
@@ -695,7 +769,11 @@ class Remover:
         if any(e.branch == ref and os.path.realpath(e.path) != mine for e in entries):
             plan.kept_reason = "checked_out_elsewhere"
             return
-        plan.tip, plan.delete = tip, True
+        plan.tip = tip
+        if self.local_mode:  # an unplaced record is judged by containment too
+            self._plan_contained(rec, plan, tip)
+            return
+        plan.delete = True
 
     def _finish_unplaced(self, rec: Record) -> Result:
         """A ``partial`` record whose directory cannot be verified (a mount covers it, or it is
@@ -730,6 +808,7 @@ class Remover:
             self.checks["locked"] = {"status": "pass", "details": []}
             prepared = self._prepare_audits(rec, plan)
             self._check_lease()
+            self._admin_head_secured(rec, prepared)
             self._finish_admin(rec, prepared)
             self._check_lease()
             branch_deleted, kept = self._branch(rec, plan, prepared)
@@ -790,6 +869,7 @@ class Remover:
             outcome = removal_delete.delete_worktree(self.state, rec, self.del_budget)
             self._after_tree(outcome, rec, prepared)
             self._check_lease()
+            self._admin_head_secured(rec, prepared)
             self._finish_admin(rec, prepared)
             self._check_lease()
             self._late_audit(rec, prepared.ok, "remove")
@@ -861,6 +941,88 @@ class Remover:
         if outcome.status == "partial":
             self._partial(rec, rec["path"], outcome.remaining, outcome.remaining_total, prepared)
 
+    def _head_still_contained(self, rec: Record, prepared: Prepared) -> None:
+        """Local mode: deleting the tree takes time and the admin entry's ``HEAD`` may be the last
+        reference to a detached commit, and the entry's reflog the last one to the abandoned
+        commits. So just before the admin entry goes, the base is read again: ``HEAD`` of step 9
+        must still be contained (it was, at step 9) and ``unpushed_branches`` must report nothing
+        that step 6 did not, or the entry and the branch are kept and the record stays
+        ``partial``."""
+        if not self.local_mode or self.head is None:
+            return
+        inp = self._inputs(self.st)  # reads the base again
+        cont = self.contain
+        assert cont is not None
+        head_lost = self.head_contained and not cont.contains(self.head).pushed
+        added = [] if head_lost else self._new_unpushed_branches(inp, self.head)
+        if not head_lost and not added:
+            return
+        admin = _escape(str(rec["admin_dir"]))
+        if head_lost:
+            base = cont.base
+            why = f"the base is unavailable ({base.problem})" if base.problem else "the base moved"
+            what = f"HEAD {self.head} is no longer contained in it"
+        else:
+            self.checks["unpushed_branches"] = {"status": "fail", "details": added}
+            why = "the base moved"
+            what = "commits of the worktree are no longer contained in it or kept by a reference"
+        error = (
+            f"{why}: {what}; the admin entry and the branch were kept: secure those commits "
+            "(tag them or merge them) and run remove again"
+        )
+        self.state.transition(rec["id"], ("active", "partial"), "partial", last_error=error[:500])
+        note = self._audit_failed(prepared)
+        raise WtctlError(
+            "partial",
+            f"removing {rec['id']} stopped before its admin entry: {error}{note}",
+            details={"remaining_path": admin, "remaining": [admin]},
+        )
+
+    def _new_unpushed_branches(self, inp: removal_content.Inputs, head: str) -> list[Any]:
+        """The ``unpushed_branches`` findings now that step 6 did not report."""
+        res = removal_content.unpushed_branches(inp, head)
+        if res["status"] not in ("pass", "fail"):
+            raise WtctlError(
+                "internal", "the check unpushed_branches could not run at the re-check"
+            )
+        known = self.step6_full["unpushed_branches"]
+        return [d for d in res["details"] if json.dumps(d, sort_keys=True) not in known]
+
+    def _admin_head_secured(self, rec: Record, prepared: Prepared) -> None:
+        """Local mode, a rerun of ``remove`` on a ``partial`` record: the admin entry may hold the
+        last reference to a commit (a detached ``HEAD``, left there when the first run stopped
+        because the base moved). Its ``HEAD`` must be contained in the base now or be reachable
+        from a branch, a tag or a remote-tracking ref; otherwise refuse ``unpushed`` and keep the
+        record ``partial``. ``--force`` skips the check."""
+        admin = rec["admin_dir"]
+        if not self.local_mode or self.o.force or not admin or not os.path.isdir(admin):
+            return
+        r = self.git.run(
+            ["rev-parse", "--verify", "-q", "HEAD^{commit}"], git_dir=admin, cwd=admin, timeout=60
+        )
+        sha = r.out.strip()
+        if r.timed_out or r.returncode not in (0, 1):
+            raise WtctlError(
+                "internal", f"the HEAD of the admin entry of {rec['id']} cannot be read"
+            )
+        if len(sha) != SHA_LEN:
+            return  # no commit to lose
+        if self._containment(rec).contains(sha).pushed:
+            return
+        if localbase.referenced(self.git, rec["common_dir"], sha) is not False:
+            return  # kept by a ref (None: could not be listed, which is not a reason to refuse)
+        self.checks["unpushed_head"] = {
+            "status": "fail",
+            "details": [{"sha": sha, "detail": "not_reachable"}],
+        }
+        note = self._audit_failed(prepared)
+        raise self._refuse(
+            "unpushed",
+            f"the admin entry of {rec['id']} holds {sha}, which is neither contained in the local "
+            "base nor kept by a branch, a tag or a remote-tracking ref; secure that commit (tag "
+            f"it or merge it) and run remove again, or use --force{note}",
+        )
+
     def _finish_admin(self, rec: Record, prepared: Prepared) -> None:
         state, remaining = removal_delete.delete_admin(self.state, rec, self.del_budget)
         if state == "foreign":
@@ -922,6 +1084,9 @@ class Remover:
         if any(e.branch == ref and os.path.realpath(e.path) != mine for e in entries):
             plan.kept_reason = "checked_out_elsewhere"
             return
+        if self.local_mode:
+            self._plan_contained(rec, plan, tip)
+            return
         pushed = self.mirror is not None and self.mirror.is_pushed(tip, self.tips).pushed
         merged = self.merged_verified and tip == self.o.merged_head
         if pushed or merged:
@@ -929,11 +1094,30 @@ class Remover:
         else:
             plan.kept_reason = "unpushed"
 
+    def _plan_contained(self, rec: Record, plan: Plan, tip: str) -> None:
+        """Local mode: the branch is deleted only when the base is available and contains its tip
+        (read now; the deletion transaction verifies the base again)."""
+        cont = self._containment(rec)
+        if cont.contains(tip).pushed:
+            plan.delete, plan.base = True, cont.base
+            return
+        plan.kept_reason = "unpushed"
+        base = cont.base
+        why = (
+            f"the base is unavailable ({base.problem})"
+            if base.problem
+            else f"it is not contained in {_escape(str(base.ref))}"
+        )
+        self.warnings.append(f"the branch {_escape(str(plan.branch))} was kept: {why}")
+
     def _branch(self, rec: Record, plan: Plan, prepared: Prepared) -> tuple[bool, str | None]:
         if not plan.delete or plan.branch is None or plan.tip is None:
             return False, plan.kept_reason
         common = rec["common_dir"]
-        if not worktrees.delete_created_branch(self.git, common, plan.branch, plan.tip):
+        if plan.base is not None:
+            if not self._delete_contained(rec, plan, prepared):
+                return False, "unpushed"
+        elif not worktrees.delete_created_branch(self.git, common, plan.branch, plan.tip):
             self.warnings.append(
                 f"the branch {_escape(plan.branch)} changed after it was checked and was kept"
             )
@@ -948,6 +1132,45 @@ class Remover:
         if prepared.branch is not None:
             self._late_audit(rec, prepared.branch, "branch_delete")
         return True, None
+
+    def _delete_contained(self, rec: Record, plan: Plan, prepared: Prepared) -> bool:
+        """Local mode: one ``update-ref --stdin`` transaction deletes the branch and verifies the
+        base. A symbolic branch is kept. The audit names the base tip the transaction verified."""
+        common, branch, tip = rec["common_dir"], str(plan.branch), str(plan.tip)
+        assert plan.base is not None
+        if worktrees.is_symbolic_branch(self.git, common, branch):
+            self.warnings.append(
+                f"the branch {_escape(branch)} {worktrees.SYMBOLIC_OR_UNREADABLE}; it was kept"
+            )
+            return False
+        deleted, base = localbase.delete_branch(
+            self.git,
+            common,
+            branch,
+            tip,
+            plan.base,
+            lambda: localbase.read_base(self.git, rec, self.settings),
+        )
+        if not deleted:
+            self.warnings.append(
+                f"the branch {_escape(branch)} changed after it was checked, or the base moved "
+                "away from it, and was kept"
+            )
+            return False
+        if base.tip != plan.base.tip:  # the base advanced during the deletion: audit what held
+            try:
+                prepared.branch = self.journal.prepare_audit(
+                    "branch_delete",
+                    inputs={"branch": branch, "sha": tip, "base": base.ref, "base_sha": base.tip},
+                    result="ok",
+                    **self.audit_common,
+                )
+            except audit.JournalIOError as exc:
+                self.warnings.append(
+                    f"branch_delete: audit record not written: {_escape(exc.message)}"
+                )
+                prepared.branch = None
+        return True
 
     def _late_audit(self, rec: Record, entry: Any, what: str) -> None:
         """Append an audit record after the deletion happened. A failure cannot undo the change,
@@ -978,22 +1201,27 @@ class Remover:
             "target_id": rec["id"],
             "target_path": rec["path"],
         }
-        inputs = {
+        self.audit_common = common
+        inputs: dict[str, Any] = {
             "head": self.head,
             "merged_head": self.o.merged_head,
             "baseline_digest": baselinesvc.recorded_digest(rec),
             "overridden": list(self.overridden),
         }
+        if self.local_mode:  # the base that containment was checked against (null when unset)
+            seen = self.contain.base if self.contain is not None else None
+            inputs["base"] = seen.ref if seen else None
+            inputs["base_sha"] = seen.tip if seen else None
         self.journal.check_writable()
         ok = self.journal.prepare_audit("remove", inputs=inputs, result="ok", **common)
         bad = self.journal.prepare_audit("remove", inputs=inputs, result="error", **common)
         branch = None
         if plan.delete and plan.branch is not None and plan.tip is not None:
+            branch_inputs: dict[str, Any] = {"branch": plan.branch, "sha": plan.tip}
+            if plan.base is not None:
+                branch_inputs |= {"base": plan.base.ref, "base_sha": plan.base.tip}
             branch = self.journal.prepare_audit(
-                "branch_delete",
-                inputs={"branch": plan.branch, "sha": plan.tip},
-                result="ok",
-                **common,
+                "branch_delete", inputs=branch_inputs, result="ok", **common
             )
         return Prepared(ok, bad, branch)
 
