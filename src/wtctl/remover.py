@@ -1648,7 +1648,8 @@ class Remover:
 
     def _warn_kept(self, why: str) -> None:
         """A teardown that did not run (fully): say so in the result, with the way out.
-        TODO(#134): report it in a field of the remove result once its schema is settled."""
+
+        The kept reservation is also reported in the remove result's `setup` member."""
         self.warnings.append(
             f"teardown skipped ({why}): the reserved values are kept until a human runs "
             f"`wtctl release {self.rid}`; `wtctl reconcile` lists them"
