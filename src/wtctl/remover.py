@@ -1626,7 +1626,9 @@ class Remover:
             if td.mark_complete() == "done":
                 self._release_values()
             else:
-                self._warn_kept("the current declaration has no script for an event that was stored")
+                self._warn_kept(
+                    "the current declaration has no script for an event that was stored"
+                )
         except Exception as exc:  # noqa: BLE001 - the worktree is gone; report, keep the values
             self.warnings.append(
                 f"the teardown could not be finished ({type(exc).__name__}); the reserved values "
@@ -1636,7 +1638,8 @@ class Remover:
                 td.mark_failed()
 
     def _warn_kept(self, why: str) -> None:
-        """A teardown that did not run (fully): say so in the result, with the way out."""
+        """A teardown that did not run (fully): say so in the result, with the way out.
+        TODO(#134): report it in a field of the remove result once its schema is settled."""
         self.warnings.append(
             f"teardown skipped ({why}): the reserved values are kept until a human runs "
             f"`wtctl release {self.rid}`; `wtctl reconcile` lists them"

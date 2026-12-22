@@ -70,6 +70,11 @@ def reservation(w: CW) -> dict[str, Any]:
     return dict(rows[0])
 
 
+def released(w: CW) -> bool:
+    """No reservation, no value, no saved copy and no log is left."""
+    return w.count("setup_reservations") == 0 and w.count("setup_values") == 0
+
+
 def refusal(r: Run) -> dict[str, Any]:
     validate("wtctl/cli/error.json", r.json())
     assert r.code == 20, r.out
@@ -100,12 +105,9 @@ def test_pre_remove_runs_in_the_worktree_and_post_remove_after_the_delete(
     assert pre["cwd"] == str(Path(rec["path"]).resolve()) and pre["exists"] == "yes"
     assert post["exists"] == "no" and post["cwd"] != pre["cwd"]  # the private directory
     assert post["ls"] == "scripts "  # only the saved copy of the one script
-    held = reservation(w)
-    assert held["teardown"] == "done" and held["last_refusal"] is None
     assert [x for x in w.records() if x["state"] == "removed"]
     assert not Path(rec["path"]).exists()
-    # the values stay reserved for #133 (release)
-    assert w.count("setup_values") == 2
+    assert released(w)  # the teardown succeeded and the record is removed: the values are free
 
 
 def test_the_confirmation_shows_the_commands_that_will_run(
@@ -264,8 +266,7 @@ def test_a_server_still_running_after_pre_remove_refuses_in_use_and_a_retry_succ
         r = remove(w, capsys, rec["id"])  # a later remove runs the teardown again
         assert r.code == 0, r.out
         assert (out / "pre-remove.txt").exists() and (out / "post-remove.txt").exists()
-        held = reservation(w)
-        assert (held["teardown"], held["last_refusal"]) == ("done", None)
+        assert released(w)
     finally:
         stop(pid)
 
@@ -575,7 +576,7 @@ def test_a_record_made_without_scripts_runs_no_teardown_and_warns_with_its_value
     vals = {r_["name"]: r_["value"] for r_ in w.rows("SELECT name, value FROM setup_values")}
     note = next(x for x in r.json()["warnings"] if "--no-bootstrap" in x)
     assert f"PORT={vals['PORT']}" in note and "pre-remove: ./scripts/down.sh" in note
-    assert reservation(w)["teardown"] == "none"
+    assert released(w)  # whatever was run by hand is the human's: the warning showed the values
 
 
 def test_a_record_whose_setup_never_started_runs_no_teardown_and_releases_its_values(
@@ -625,7 +626,7 @@ def test_finishing_a_partial_record_runs_the_stored_commands_from_the_private_di
     assert r.code == 0, r.out
     pre, post = kv(out / "pre-remove.txt"), kv(out / "post-remove.txt")
     assert pre["cwd"] != str(wt.resolve()) and pre["ls"] == "scripts "
-    assert post["exists"] == "no" and reservation(w)["teardown"] == "done"
+    assert post["exists"] == "no" and released(w)
 
 
 def test_a_partial_record_with_a_changed_main_checkout_refuses_teardown(
@@ -715,7 +716,7 @@ def test_a_partial_record_is_finished_by_a_later_remove_after_a_failed_script(
     assert reservation(w)["teardown"] == "failed"
     r = remove(w, capsys, rec["id"], human=True)  # the script is safe to run twice
     assert r.code == 0, r.out
-    assert not Path(rec["path"]).exists() and reservation(w)["teardown"] == "done"
+    assert not Path(rec["path"]).exists() and released(w)
 
 
 def test_local_mode_deletes_ignored_files_but_not_the_env_files_and_runs_the_teardown(
@@ -1108,7 +1109,10 @@ def test_a_failing_last_refusal_write_never_changes_the_teardown_outcome(
     monkeypatch.setattr("wtctl.state.State.set_last_refusal", broken)
     r = remove(w, capsys, rec["id"], *flags, human=human)
     assert r.code == 0, r.out
-    assert reservation(w)["teardown"] == expected
+    if expected == "done":
+        assert released(w)
+    else:
+        assert reservation(w)["teardown"] == expected
 
 
 # -- interrupts and lost leases before the delete (R8) -------------------------------------------

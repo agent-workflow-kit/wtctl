@@ -847,9 +847,7 @@ class State:
         ``("released", reservation)`` (the row as it was), ``("live", None)`` when a live record
         of that id exists, or ``("none", None)`` when there is no reservation."""
         with self._txn() as c:
-            row = c.execute(
-                "SELECT state FROM records WHERE id = ?", (record_id,)
-            ).fetchone()
+            row = c.execute("SELECT state FROM records WHERE id = ?", (record_id,)).fetchone()
             if row is not None and row["state"] in LIVE_STATES:
                 return "live", None
             held = self.reservation(record_id)
@@ -862,7 +860,8 @@ class State:
         """Every reservation whose record is not live (a tombstone, or no row any more), by id."""
         marks = ",".join("?" for _ in LIVE_STATES)
         rows = self._conn.execute(
-            "SELECT r.record_id FROM setup_reservations r LEFT JOIN records o ON o.id = r.record_id "
+            "SELECT r.record_id FROM setup_reservations r "
+            "LEFT JOIN records o ON o.id = r.record_id "
             f"WHERE o.id IS NULL OR o.state NOT IN ({marks}) ORDER BY r.record_id",
             LIVE_STATES,
         ).fetchall()

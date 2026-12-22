@@ -1179,7 +1179,7 @@ class Creator:
         nothing can still be using the values, that is the scripts are disabled or the teardown
         succeeded and the record lease is still held. A started one whose teardown failed, was
         refused or never ran (an interrupt, a lost lease) stays until a human releases it
-        (TODO(#133): ``release``)."""
+        (a human ``release`` frees it; ``reconcile`` reports it)."""
         try:
             held = self.state.reservation(record_id)
             if (

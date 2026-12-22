@@ -18,7 +18,7 @@ module is the mechanism and nothing else:
 
 Seams: the teardown of a failed create runs in setupcreate (#131), that of ``remove``
 (``pre-remove`` and ``post-remove``, the ``teardown`` checks) in removal_teardown (#132);
-TODO(#133) ``release`` (which calls :meth:`CopyStore.remove`); TODO(#134) ``show`` and ``status``
+``release`` and a removal call :meth:`CopyStore.remove`; TODO(#134) ``show`` and ``status``
 reporting of the results.
 """
 

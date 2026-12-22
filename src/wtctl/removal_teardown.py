@@ -19,8 +19,8 @@ unsandboxed, with the reserved values in its environment (:func:`wtctl.setupscri
 whatever the main checkout's env files assign is stripped from it, the names at create (kept with
 the reservation) and the names now.
 
-Seam: TODO(#133) releasing the reservation after a successful removal (and for a record whose
-scripts are disabled); a reservation is only ever kept here, except one that never started.
+The release of the reservation after a finished teardown is :mod:`wtctl.remover`'s (and the human
+``release`` command's); nothing here releases.
 """
 
 from __future__ import annotations
@@ -439,7 +439,7 @@ class Teardown:
 
     def mark_complete(self) -> str:
         """Every declared event ran: ``done``, or ``skipped`` when a stored event has no command
-        in the current declaration (the reservation is kept either way until #133)."""
+        in the current declaration (a ``skipped`` teardown keeps the reservation)."""
         state = "skipped" if self.stale else "done"
         self.state.set_teardown(self.rid, state, self._merged())
         return state

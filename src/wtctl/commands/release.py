@@ -96,4 +96,3 @@ def _result(rid: str, names: list[str], *, dry: bool, warnings: list[str] | None
         human=escape_control(f"{verb} the reserved values of {rid} ({shown})"),
         stderr="\n".join(escape_control(f"warning: {w}") for w in warnings or []),
     )
-

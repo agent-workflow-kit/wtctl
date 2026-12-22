@@ -338,7 +338,7 @@ class Reconciler:
             current, "creating", "active", "adopt_after_crash",
             baseline_digest=baseline.digest, baseline_items=baselinesvc.item_rows(baseline),
             bootstrap_state="interrupted",
-            # a setup that was cut off: never `reused` (reported as reservation_held once it is not live);
+            # a setup that was cut off: never `reused` (`reservation_held` once not live);
             # in the same transaction as the move, so a crash cannot leave `active` and `pending`
             setup_state_if_pending="interrupted",
         )  # fmt: skip
