@@ -232,7 +232,10 @@ class Sleeper:
         except OSError:
             return
         if str(self.ready).encode() in cmd:  # still the process this test started
-            os.kill(self.pid, signal.SIGKILL)
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:  # exited between the cmdline read and the kill
+                pass
 
 
 @pytest.fixture

@@ -1257,16 +1257,14 @@ def test_a_real_sigint_stops_the_script_group_and_leaves_a_failed_teardown(
     }
     # A test run started from a background job, ``nohup`` or some CI wrappers has SIGINT ignored,
     # and the child inherits that: Python then never installs its KeyboardInterrupt handler and the
-    # signal below is a no-op (the run hangs until the timeout). The child must get the default.
-    inherited = signal.signal(signal.SIGINT, signal.SIG_DFL)
-    try:
-        p = subprocess.Popen(
-            [sys.executable, "-m", "wtctl", "--config", w.config(), "--json", "--actor", "auto:t",
-             "remove", rec["id"], "--yes"],
-            stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=w.tmp,
-        )  # fmt: skip
-    finally:
-        signal.signal(signal.SIGINT, inherited)
+    # signal below is a no-op (the run hangs until the timeout). The child resets it to the default
+    # itself (preexec_fn), so this process's own signal disposition is never touched.
+    p = subprocess.Popen(
+        [sys.executable, "-m", "wtctl", "--config", w.config(), "--json", "--actor", "auto:t",
+         "remove", rec["id"], "--yes"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=w.tmp,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
+    )  # fmt: skip
     sleeper = 0
     try:
         deadline = time.monotonic() + 60
