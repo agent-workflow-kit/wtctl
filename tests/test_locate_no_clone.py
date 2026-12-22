@@ -5,6 +5,7 @@ from __future__ import annotations
 import json
 import os
 import shutil
+import sqlite3
 import stat
 import subprocess
 import sys
@@ -15,6 +16,7 @@ import pytest
 from tests.helpers import run_cli
 from tests.schemacheck import validate
 from tests.test_locate import REPO, World, clone_cfg, row
+from wtctl.state import state_path
 
 HINT_WORD = "wtctl clone"
 
@@ -24,7 +26,9 @@ def w(tmp_path: Path, private_home: Path) -> World:
     return World(tmp_path, private_home)
 
 
-def _child_env(w: World, shim_dir: Path | None = None) -> dict[str, str]:
+def _child_env(
+    w: World, shim_dir: Path | None = None, extra: dict[str, str] | None = None
+) -> dict[str, str]:
     path = os.environ.get("PATH", "")
     if shim_dir is not None:
         path = f"{shim_dir}{os.pathsep}{path}"
@@ -35,6 +39,7 @@ def _child_env(w: World, shim_dir: Path | None = None) -> dict[str, str]:
         "XDG_STATE_HOME": str(w.home / ".local" / "state"),
         "XDG_DATA_HOME": str(w.home / ".local" / "share"),
         "GIT_CONFIG_NOSYSTEM": "1",
+        **(extra or {}),
     }
 
 
@@ -51,33 +56,76 @@ def _git_shim(tmp: Path) -> tuple[Path, Path]:
     return d, log
 
 
-def _child(w: World, *argv: str, shim: Path | None = None) -> subprocess.CompletedProcess[str]:
+def _child(
+    w: World,
+    *argv: str,
+    shim: Path | None = None,
+    extra: dict[str, str] | None = None,
+) -> subprocess.CompletedProcess[str]:
     cmd = [sys.executable, "-m", "wtctl", "--config", w.config(), *argv]
-    return subprocess.run(
-        cmd, env=_child_env(w, shim), capture_output=True, text=True, timeout=120, check=False
-    )
+    env = _child_env(w, shim, extra)
+    return subprocess.run(cmd, env=env, capture_output=True, text=True, timeout=120, check=False)
 
 
-def test_flag_never_clones_with_global_and_per_repo_auto_clone(w: World) -> None:
-    bare = w.bare()
-    dest = clone_cfg(w, bare)
-    w.top["auto_clone"] = True
-    w.repos[REPO]["auto_clone"] = True
-    shim, log = _git_shim(w.tmp)
+def _db_counts() -> dict[str, int]:
+    """Row counts of ``clones`` and ``leases`` (0 each when the state db was never created)."""
+    path = state_path()
+    if not path.exists():
+        return {"clones": 0, "leases": 0}
+    conn = sqlite3.connect(path)
+    try:
+        return {
+            t: conn.execute(f"SELECT COUNT(*) FROM {t}").fetchone()[0]  # noqa: S608
+            for t in ("clones", "leases")
+        }
+    finally:
+        conn.close()
 
-    p = _child(w, "--json", "locate", "--no-clone", REPO, shim=shim)
+
+def _assert_not_found_changes_nothing(
+    w: World, p: subprocess.CompletedProcess[str], dest: Path, log: Path
+) -> None:
     assert p.returncode == 10, (p.stdout, p.stderr)
     err = json.loads(p.stdout)["error"]
     assert err["code"] == "not_found" and HINT_WORD in err["message"]
     assert not dest.exists() and not (w.tmp / "wt" / "clones").exists()
-    assert row() is None  # no state write for the repo
+    assert row() is None  # no record for the repo
+    assert _db_counts() == {"clones": 0, "leases": 0}  # no rows, no per-repo lease left
     calls = log.read_text() if log.exists() else ""
     assert "clone" not in calls and "fetch" not in calls
 
-    # positive control: without the flag the same config does clone
-    p = _child(w, "--json", "locate", REPO, shim=shim)
+
+@pytest.mark.parametrize("source", ["global-config", "per-repo", "env"])
+def test_flag_never_clones_whichever_auto_clone_source_is_set(w: World, source: str) -> None:
+    bare = w.bare()
+    dest = clone_cfg(w, bare)
+    extra: dict[str, str] = {}
+    if source == "global-config":
+        w.top["auto_clone"] = True
+    elif source == "per-repo":
+        w.repos[REPO]["auto_clone"] = True
+    else:
+        extra["WTCTL_AUTO_CLONE"] = "1"
+    shim, log = _git_shim(w.tmp)
+
+    p = _child(w, "--json", "locate", "--no-clone", REPO, shim=shim, extra=extra)
+    _assert_not_found_changes_nothing(w, p, dest, log)
+
+    # positive control: without the flag the same setting does clone
+    p = _child(w, "--json", "locate", REPO, shim=shim, extra=extra)
     assert p.returncode == 0, (p.stdout, p.stderr)
     assert dest.exists() and "clone" in log.read_text()
+
+
+def test_not_found_with_discovery_enabled_changes_nothing(w: World) -> None:
+    dest = clone_cfg(w, w.bare())
+    w.top["auto_clone"] = True
+    root = w.tmp / "search"
+    root.mkdir()
+    w.top["search_roots"] = [str(root)]
+    shim, log = _git_shim(w.tmp)
+    p = _child(w, "--json", "locate", "--no-clone", REPO, shim=shim)
+    _assert_not_found_changes_nothing(w, p, dest, log)
 
 
 def test_not_found_human_output_and_hint(w: World) -> None:
