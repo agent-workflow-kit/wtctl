@@ -48,6 +48,7 @@ class CW:
     def build(self) -> CW:
         """Remote with main (c1..c3) and ``feature/remote-only``; a clone with main and the local
         branch ``local-b`` (and its own ``refs/remotes``, which create never reads or writes)."""
+
         # Built once per process and copied (see tests/tplcache.py); `_build_fresh` is the recipe.
         def make(tree: Path, home: Path) -> None:
             fresh = CW(tree, home)

@@ -61,6 +61,7 @@ class World:
 
     def build(self, n: int = 3) -> list[str]:
         """A remote with ``n`` commits on main (filtering allowed), cloned to ``clone``."""
+
         # Built once per process and copied (see tests/tplcache.py); `_build_fresh` is the recipe.
         def make(tree: Path, home: Path) -> None:
             fresh = World(tree, home)
