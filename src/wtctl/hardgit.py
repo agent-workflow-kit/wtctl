@@ -928,8 +928,8 @@ def outcome_error(
     result: GitResult,
     *,
     failure_code: str = "fetch_failed",
-    operation: str | None = None,
-    limit: tuple[str, int] | None = None,
+    operation: str,
+    limit: tuple[str, int],
 ) -> WtctlError | None:
     """The error for a failed outcome (``None`` when it succeeded).
 
@@ -938,9 +938,10 @@ def outcome_error(
     fetches).
 
     ``operation`` (what was running, e.g. ``mirror refresh``) and ``limit`` (the setting that
-    governs it and its value in seconds) are named in a timeout's message and added to its
-    ``details`` as ``operation``, ``limit_setting`` and ``limit_seconds``; both are static text
-    and numbers of wtctl's own, never git's output, so nothing in them can carry a credential.
+    governs it and its value in seconds) are required, so a timeout is never bare. They are named
+    in a timeout's message and added to its ``details`` as ``operation``, ``limit_setting`` and
+    ``limit_seconds``; both are static text and numbers of wtctl's own, never git's output, so
+    nothing in them can carry a credential.
     """
     if outcome.ok:
         return None
@@ -967,16 +968,13 @@ def outcome_error(
         tail = lines[-1][:200] if lines else "no output"
     details: dict[str, object] | None = {"cause": cause} if cause else None
     if cause == "timeout":
-        what = "timed out"
-        if operation is not None and limit is not None:
-            what = f"{operation} timed out after the {limit[0]} limit of {limit[1]}s"
-            details = {
-                "cause": cause,
-                "operation": operation,
-                "limit_setting": limit[0],
-                "limit_seconds": limit[1],
-            }
-        tail = what
+        tail = f"{operation} timed out after the {limit[0]} limit of {limit[1]}s"
+        details = {
+            "cause": cause,
+            "operation": operation,
+            "limit_setting": limit[0],
+            "limit_seconds": limit[1],
+        }
     message = f"git failed ({tail})"
     if details:
         return WtctlError(failure_code, message, details=details)

@@ -639,7 +639,14 @@ def test_a_fetch_that_times_out_is_a_clean_failure(w: FW) -> None:
     assert leaks(w.troot) == [] and w.records() == [] and w.leases() == []
 
 
-def test_a_throwaway_fetch_that_times_out_names_the_operation_and_limit(w: FW) -> None:
+@pytest.mark.parametrize(
+    ("depth_args", "setting", "seconds"),
+    [((), "network_timeout", 77), (("--depth", "0"), "clone_timeout", 10800)],
+)
+def test_a_throwaway_fetch_that_times_out_names_the_operation_and_limit(
+    w: FW, depth_args: tuple[str, ...], setting: str, seconds: int
+) -> None:
+    w.top = {**w.top, "network_timeout": "77s", "clone_timeout": "3h"}
     limits: list[float] = []
 
     def hang(argv: list[str], **kw: Any) -> GitResult:
@@ -650,13 +657,15 @@ def test_a_throwaway_fetch_that_times_out_names_the_operation_and_limit(w: FW) -
         return run_git(argv, **kw)
 
     w.git_runner = hang
-    err = w.failed(w.fetch_ref("refs/heads/pr-branch"), 12)
+    err = w.failed(w.fetch_ref("refs/heads/pr-branch", *depth_args), 12)
     assert err["code"] == "fetch_failed"
     d = err["details"]
     assert d["cause"] == "timeout" and d["operation"] == "throwaway fetch"
-    assert d["limit_setting"] in ("network_timeout", "clone_timeout")
-    assert d["limit_seconds"] == int(limits[-1])  # the limit the call really ran under
-    assert "throwaway fetch" in err["message"] and f"{d['limit_setting']} limit" in err["message"]
+    assert d["limit_setting"] == setting and d["limit_seconds"] == seconds
+    assert int(limits[-1]) == seconds  # the limit the call really ran under
+    assert err["message"] == (
+        f"git failed (throwaway fetch timed out after the {setting} limit of {seconds}s)"
+    )
     assert "hunter2" not in err["message"] and "hunter2" not in str(d)
 
 
