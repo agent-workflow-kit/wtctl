@@ -44,7 +44,7 @@ wtctl extract <id> --files-from changed.txt --dest /tmp/review-out
 ## Commands
 
 ```text
-wtctl create --repo <id> [--branch B | --detach] [--base BRANCH] [--ref SHA] [--name N] [--holder H]
+wtctl create (--repo <id> | --here) [--branch B | --detach] [--base BRANCH] [--ref SHA] [--name N] [--holder H]
              [--label k=v]... [--no-bootstrap] [--copy-env] [--sparse DIR]... [--hook NAME=CMD]... [--override-escalation]
 wtctl create --throwaway --repo <id> --ref SHA [--source auto|local|remote] [--depth N] [--label k=v]...
              [--hook NAME=CMD]... [--override-escalation]
