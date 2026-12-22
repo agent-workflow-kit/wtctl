@@ -149,6 +149,8 @@ def test_migrations_are_additive_only() -> None:
 
     for version, statements in MIGRATIONS:
         for s in statements:
+            if version == 5 and re.match(r"\s*update\s+setup_reservations\b.*\bwhere\b", s, re.I):
+                continue  # the backfill of the columns that migration adds (#131)
             assert not re.match(r"\s*(drop|delete|update|replace)\b", s, re.I), (version, s)
             assert not re.search(r"alter\s+table\s+\w+\s+(drop|rename)", s, re.I), (version, s)
             assert not re.search(r"\bdrop\s+(table|column|index)\b", s, re.I), (version, s)

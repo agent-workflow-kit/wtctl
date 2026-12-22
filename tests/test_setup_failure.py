@@ -362,7 +362,10 @@ def test_an_interrupt_during_bootstrap_keeps_the_record_and_marks_setup_interrup
     assert [x["state"] for x in w.records()] == ["creating"]
     # the retry refuses and names the record, however the interrupted record ends up
     again = w.create(capsys, "--name", "stop", "--holder", "h")
-    assert again.code in (20, 12)
+    assert again.code == 20
+    err = again.json()["error"]
+    assert err["reason"] in ("path_exists", "branch_in_use")
+    assert err["holder_id"] == w.records()[0]["id"]
 
 
 def test_a_lost_record_lease_runs_no_teardown(
@@ -391,11 +394,15 @@ def test_a_lost_record_lease_runs_no_teardown(
 
     monkeypatch.setattr(setupcreate.CreateScripts, "post_create", then_lose)
     r = w.create(capsys, "--name", "lost")
-    # the bootstrap step stores nothing after a lost lease; the record stays `creating`
-    assert r.code != 0, r.out
+    # the lease is lost right after post-create ran, so the bootstrap stores nothing and the create
+    # fails with create_failed (the worktree was added); the record stays `creating`
+    err = r.json()["error"]
+    assert (r.code, err["code"]) == (12, "create_failed"), r.out
+    assert "lease" in err["message"] and "lost during bootstrap" in err["message"]
     assert not list(out.glob("*.txt"))  # no teardown: another invocation owns the record
     held = reservation(w)
     assert held["teardown"] == "none" and held["started"] == 1
+    assert held["setup_state"] == "pending"
     assert [x["state"] for x in w.records()] == ["creating"]
 
 
@@ -542,3 +549,277 @@ def test_setup_state_is_a_compare_and_set_and_a_release_is_exact(tmp_path: Path)
     assert not st.set_setup_state("wt-nonexist", "failed")
     assert st.release_reservation("wt-aaaaaaaa") and not st.release_reservation("wt-aaaaaaaa")
     assert st.reservation("wt-aaaaaaaa") is None and not st.reserved_value("3100")
+
+
+def test_migration_5_backfills_the_setup_state_of_reservations_made_before_it(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import sqlite3  # noqa: PLC0415
+
+    from tests.statehelpers import FakeProcs, fake_gateway, make_state, rec  # noqa: PLC0415
+    from tests.test_setup_values import request  # noqa: PLC0415
+    from wtctl import state as state_mod  # noqa: PLC0415
+    from wtctl.state import MIGRATIONS, State  # noqa: PLC0415
+
+    monkeypatch.setattr(state_mod, "MIGRATIONS", MIGRATIONS[:4])
+    st = make_state(tmp_path)
+    rows = {
+        "wt-aaaaaaaa": ("active", True, "3101"),
+        "wt-bbbbbbbb": ("creating", True, "3102"),
+        "wt-cccccccc": ("partial", True, "3103"),
+        "wt-dddddddd": ("creating", False, "3104"),
+        "wt-eeeeeeee": ("active", False, "3105"),
+    }
+    for rid, (state, started, port) in rows.items():
+        st.reserve_id(rid)
+        _r, lease = st.insert_record_leased(
+            rec(rid, state=state, path=f"/w/{rid}", name=rid[3:]),
+            reserve=request([("PORT", ".env", port)]),  # type: ignore[arg-type]
+        )
+        lease.release()
+        if started:
+            st.mark_setup_started(rid)
+    st.close()
+    monkeypatch.setattr(state_mod, "MIGRATIONS", MIGRATIONS)
+
+    def snapshot() -> dict[str, tuple[str, int]]:
+        c = sqlite3.connect(st.path)
+        try:
+            return {
+                r[0]: (r[1], r[2])
+                for r in c.execute(
+                    "SELECT record_id, setup_state, env_ready FROM setup_reservations"
+                )
+            }
+        finally:
+            c.close()
+
+    new = State(st.path, fake_gateway(procs=FakeProcs({1: "s1"})), pid=1)
+    new.close()
+    want = {
+        "wt-aaaaaaaa": ("ok", 1),  # a successful create of the old version
+        "wt-bbbbbbbb": ("interrupted", 0),
+        "wt-cccccccc": ("interrupted", 0),
+        "wt-dddddddd": ("interrupted", 0),  # never started, but a creating record is a cut-off one
+        "wt-eeeeeeee": ("pending", 0),  # active and never started: nothing says it was set up
+    }
+    assert snapshot() == want
+    State(st.path, fake_gateway(procs=FakeProcs({1: "s1"})), pid=1).close()  # a reopen: no-op
+    assert snapshot() == want
+
+
+# -- round 1 of the review of #131 ---------------------------------------------------------------
+
+
+def _lose_lease_at(monkeypatch: pytest.MonkeyPatch) -> list[Any]:
+    """Collect the record lease of the create that runs (it is the last one in the list)."""
+    leases: list[Any] = []
+    real = Creator._check_setup_start
+
+    def spy(self: Any, record: Any, plan: Any, rlease: Any) -> Any:
+        leases.append(rlease)
+        return real(self, record, plan, rlease)
+
+    monkeypatch.setattr(Creator, "_check_setup_start", spy)
+    return leases
+
+
+def _activation_busy(monkeypatch: pytest.MonkeyPatch, leases: list[Any], lose: bool) -> None:
+    from wtctl.errors import WtctlError  # noqa: PLC0415
+    from wtctl.state import State  # noqa: PLC0415
+
+    real = State.transition
+
+    def transition(self: Any, record_id: str, expected: Any, new: str, **kw: Any) -> Any:
+        if new == "active":
+            if lose:
+                leases[-1].lost = True
+            raise WtctlError("busy", f"record {record_id} changed")
+        return real(self, record_id, expected, new, **kw)
+
+    monkeypatch.setattr(State, "transition", transition)
+
+
+def test_a_lost_activation_compare_and_set_tears_down_and_names_the_stage(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = out_dir(tmp_path)
+    push_scripts(w, teardown_decl(), {DOWN: down_body(out)})
+    _activation_busy(monkeypatch, _lose_lease_at(monkeypatch), lose=False)
+    r = w.create(capsys, "--name", "act")
+    assert r.json()["error"]["code"] == "internal", r.out
+    d = details(r)
+    assert d["stage"] == "activation"
+    assert d["teardown"]["state"] == "done"
+    assert d["record"]["state"] == "creating"
+    assert (out / "pre-remove.txt").exists() and (out / "post-remove.txt").exists()
+    held = reservation(w)
+    assert (held["setup_state"], held["teardown"]) == ("failed", "done")
+    assert [x["state"] for x in w.records()] == ["creating"]
+
+
+def test_a_lost_lease_at_activation_runs_no_teardown(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = out_dir(tmp_path)
+    push_scripts(w, teardown_decl(), {DOWN: down_body(out)})
+    _activation_busy(monkeypatch, _lose_lease_at(monkeypatch), lose=True)
+    r = w.create(capsys, "--name", "act")
+    assert r.json()["error"]["code"] == "internal", r.out
+    assert details(r)["stage"] == "activation" and "teardown" not in details(r)
+    assert not list(out.glob("*.txt"))
+    held = reservation(w)
+    assert (held["setup_state"], held["teardown"]) == ("pending", "none")
+    assert [x["state"] for x in w.records()] == ["creating"]
+
+
+def _failing_baseline_keeping(leases: list[Any]) -> Any:
+    def failing(self: Any, record: Any, plan: Any, rlease: Any) -> None:
+        leases.append(rlease)
+        raise self._unwind_added(
+            record,
+            rlease,
+            what="a later step failed",
+            details={"cause": "baseline_incomplete", "stage": "baseline"},
+            message=lambda text: text,
+            step="the baseline step",
+        )
+
+    return failing
+
+
+def test_a_lease_lost_between_pre_remove_and_post_remove_keeps_the_reservation(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = out_dir(tmp_path)
+    push_scripts(w, teardown_decl(), {DOWN: down_body(out)})
+    leases: list[Any] = []
+    monkeypatch.setattr(Creator, "_baseline", _failing_baseline_keeping(leases))
+    real = setupcreate.CreateScripts.teardown
+
+    def teardown(self: Any, record: Any, **kw: Any) -> Any:
+        result = real(self, record, **kw)
+        if tuple(kw["events"]) == ("pre-remove",):
+            leases[-1].lost = True  # another invocation owns the record now
+        return result
+
+    monkeypatch.setattr(setupcreate.CreateScripts, "teardown", teardown)
+    r = w.create(capsys, "--name", "late")
+    d = details(r)
+    assert d["teardown"]["state"] == "failed"
+    assert (out / "pre-remove.txt").exists() and not (out / "post-remove.txt").exists()
+    assert w.count("setup_reservations") == 1 and w.count("setup_values") == 2
+    assert reservation(w)["teardown"] == "failed"
+
+
+def test_post_remove_is_refused_when_pre_remove_made_the_main_checkout_hold_a_value(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = out_dir(tmp_path)
+    steal = (
+        'if [ "$WTCTL_EVENT" = pre-remove ]; then\n'
+        'printf "PORT=%s\\nDB_NAME=maindb\\n" "$PORT" > "$WTCTL_MAIN_CHECKOUT/.env.local"\nfi'
+    )
+    push_scripts(w, teardown_decl(), {DOWN: down_body(out, steal)})
+    monkeypatch.setattr(Creator, "_baseline", _failing_baseline_keeping([]))
+    r = w.create(capsys, "--name", "late")
+    d = details(r)
+    assert d["teardown"]["state"] == "failed"
+    assert "value_in_main" in r.json()["error"]["message"]
+    assert (out / "pre-remove.txt").exists() and not (out / "post-remove.txt").exists()
+    assert w.count("setup_reservations") == 1
+    assert reservation(w)["teardown"] == "failed"
+
+
+def test_an_interrupt_in_the_teardown_of_a_failed_pre_create_still_unwinds(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    out = out_dir(tmp_path)
+    push_scripts(
+        w,
+        teardown_decl(**{"pre-create": script(PRE)}),
+        {PRE: "#!/bin/sh\nexit 3\n", DOWN: down_body(out)},
+    )
+    refs = w.refs()
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(setupcreate.CreateScripts, "teardown", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        w.create(capsys, "--name", "stop")
+    assert w.count("records") == 0 and w.refs() == refs
+    held = reservation(w)  # an interrupt keeps the reservation
+    assert (held["started"], held["setup_state"]) == (1, "interrupted")
+
+
+def test_an_interrupt_in_the_teardown_of_a_failed_worktree_add_still_unwinds(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl import worktrees  # noqa: PLC0415
+    from wtctl.errors import WtctlError  # noqa: PLC0415
+
+    out = out_dir(tmp_path)
+    push_scripts(
+        w,
+        teardown_decl(**{"pre-create": script(PRE)}),
+        {PRE: "#!/bin/sh\nexit 0\n", DOWN: down_body(out)},
+    )
+    refs = w.refs()
+
+    def add_fails(*a: Any, **k: Any) -> Any:
+        raise WtctlError("create_failed", "git worktree add failed")
+
+    def interrupted(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(worktrees, "worktree_add", add_fails)
+    monkeypatch.setattr(setupcreate.CreateScripts, "teardown", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        w.create(capsys, "--name", "stop")
+    assert w.count("records") == 0 and w.refs() == refs
+    assert reservation(w)["setup_state"] == "interrupted"
+
+
+def test_a_teardown_crash_keeps_the_results_already_stored(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    import json  # noqa: PLC0415
+
+    out = out_dir(tmp_path)
+    push_scripts(w, teardown_decl(), {DOWN: down_body(out)})
+    monkeypatch.setattr(Creator, "_baseline", _failing_baseline_keeping([]))
+    real = setupcreate.CreateScripts.teardown
+
+    def teardown(self: Any, record: Any, **kw: Any) -> Any:
+        if tuple(kw["events"]) == ("post-remove",):
+            raise RuntimeError("wtctl bug")
+        return real(self, record, **kw)
+
+    monkeypatch.setattr(setupcreate.CreateScripts, "teardown", teardown)
+    r = w.create(capsys, "--name", "late")
+    assert details(r)["teardown"]["state"] == "failed"
+    held = reservation(w)
+    assert held["teardown"] == "failed"
+    assert [x["event"] for x in json.loads(held["results"])] == ["pre-remove"]
+
+
+def test_the_adoption_of_a_crashed_create_sets_the_setup_state_in_the_same_transaction(
+    tmp_path: Path,
+) -> None:
+    from tests.statehelpers import make_state  # noqa: PLC0415
+    from tests.test_setup_values import insert, request  # noqa: PLC0415
+    from wtctl.errors import WtctlError  # noqa: PLC0415
+
+    st = make_state(tmp_path)
+    insert(st, "wt-aaaaaaaa", request([("P", ".env", "3100")]))
+    with pytest.raises(WtctlError):  # a lost compare-and-set changes neither
+        st.transition("wt-aaaaaaaa", "active", "active", setup_state_if_pending="interrupted")
+    assert st.reservation("wt-aaaaaaaa")["setup_state"] == "pending"  # type: ignore[index]
+    st.transition("wt-aaaaaaaa", "creating", "active", setup_state_if_pending="interrupted")
+    got = st.get_record("wt-aaaaaaaa")
+    assert got is not None and got["state"] == "active"
+    assert st.reservation("wt-aaaaaaaa")["setup_state"] == "interrupted"  # type: ignore[index]
+    st.set_setup_state("wt-aaaaaaaa", "failed")  # only a pending one is moved
+    st.transition("wt-aaaaaaaa", "active", "active", setup_state_if_pending="interrupted")
+    assert st.reservation("wt-aaaaaaaa")["setup_state"] == "failed"  # type: ignore[index]

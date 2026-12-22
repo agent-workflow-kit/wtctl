@@ -335,10 +335,11 @@ class Reconciler:
             current, "creating", "active", "adopt_after_crash",
             baseline_digest=baseline.digest, baseline_items=baselinesvc.item_rows(baseline),
             bootstrap_state="interrupted",
+            # a setup that was cut off: never `reused` (TODO(#133): reservation_held reporting);
+            # in the same transaction as the move, so a crash cannot leave `active` and `pending`
+            setup_state_if_pending="interrupted",
         )  # fmt: skip
         if done:
-            # a setup that was cut off: never `reused` (TODO(#133): reservation_held reporting)
-            self.state.set_setup_state(rec["id"], "interrupted", only_from=("pending",))
             if not cone_ok:
                 self.state.set_sparse(rec["id"], [])
             self.report("adopted_after_crash", id=rec["id"], path=rec["path"])

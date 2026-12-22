@@ -188,6 +188,16 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             " CHECK (env_ready IN (0,1))",
             "ALTER TABLE setup_reservations ADD COLUMN results TEXT NOT NULL DEFAULT '[]'",
             "ALTER TABLE setup_reservations ADD COLUMN last_refusal TEXT",
+            # A reservation made before this version has the default (`pending`) only because the
+            # column is new: a create that finished (`active`, setup started) was a success, one
+            # that did not (`creating`, `partial`) was cut off. Only rows still at the default are
+            # touched; the migration runs once, in the transaction that adds the columns.
+            "UPDATE setup_reservations SET setup_state = 'ok', env_ready = 1"
+            " WHERE setup_state = 'pending' AND started = 1"
+            " AND record_id IN (SELECT id FROM records WHERE state = 'active')",
+            "UPDATE setup_reservations SET setup_state = 'interrupted'"
+            " WHERE setup_state = 'pending'"
+            " AND record_id IN (SELECT id FROM records WHERE state IN ('creating','partial'))",
         ),
     ),
 )
@@ -896,6 +906,9 @@ class State:
         moved: tuple[str, str, str, str, str] | None = updates.pop("move_clone", None)
         stash: Iterable[str] | None = updates.pop("stash_ids", None)
         clear_sets: bool = bool(updates.pop("clear_bootstrap_sets", False))
+        setup_state: str | None = updates.pop("setup_state_if_pending", None)
+        if setup_state is not None and setup_state not in SETUP_STATES:
+            raise ValueError(f"unknown setup state {setup_state!r}")
         exp = [expected] if isinstance(expected, str) else list(expected)
         for s in exp:
             _check_state(s)
@@ -945,6 +958,12 @@ class State:
                 self._write_stash_ids(c, record_id, stash)
             if clear_sets:
                 self._clear_bootstrap_sets(c, record_id)
+            if setup_state is not None:
+                c.execute(
+                    "UPDATE setup_reservations SET setup_state = ? "
+                    "WHERE record_id = ? AND setup_state = 'pending'",
+                    (setup_state, record_id),
+                )
         got = self.get_record(record_id)
         assert got is not None
         return got

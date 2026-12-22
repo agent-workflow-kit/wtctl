@@ -22,7 +22,7 @@ checks that read it) is TODO(#132); the release after it TODO(#133).
 from __future__ import annotations
 
 import os
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -276,8 +276,12 @@ class CreateScripts:
             if final:
                 self.state.set_teardown(rid, "done", reservation["results"])
             return out
-        if out.state == "none":
-            why = self.check_teardown(rid, worktree=worktree)
+        if out.state in ("none", "done"):
+            # the checks run before the first script and again before a later one: what the first
+            # script did to the main checkout or the variables must not reach the next (the
+            # worktree is gone by then, so only the checks that do not need it)
+            first = out.state == "none"
+            why = self.check_teardown(rid, worktree=worktree if first else None)
             if why is not None:
                 out.state, out.problem = "failed", f"the teardown was refused ({why})"
             else:
@@ -294,16 +298,22 @@ class CreateScripts:
                     out.state = "failed"
                     out.problem = f"the {event} script failed ({result.reason()})"
         except BaseException:
-            self.state.set_teardown(rid, "failed", self._merged(reservation, out.results))
+            self.state.set_teardown(
+                rid, "failed", self.merged_results(reservation["results"], out.results)
+            )
             raise
         if final or out.state == "failed":
-            self.state.set_teardown(rid, out.state, self._merged(reservation, out.results))
+            self.state.set_teardown(
+                rid, out.state, self.merged_results(reservation["results"], out.results)
+            )
         return out
 
     @staticmethod
-    def _merged(reservation: Mapping[str, Any], new: list[ScriptResult]) -> list[dict[str, Any]]:
+    def merged_results(
+        stored: Sequence[Mapping[str, Any]], new: Sequence[ScriptResult]
+    ) -> list[dict[str, Any]]:
         """The stored results: the last run of each event."""
-        by_event = {r["event"]: r for r in reservation["results"]}
+        by_event = {r["event"]: dict(r) for r in stored}
         by_event.update({r.event: r.as_dict() for r in new})
         return [by_event[k] for k in sorted(by_event)]
 

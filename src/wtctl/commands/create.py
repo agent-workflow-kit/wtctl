@@ -325,7 +325,7 @@ class Creator:
             self._pre_create_script(record, plan, rlease, lease)  # step 12a
             self._add(plan, record, lease, rlease)
         except BaseException as exc:
-            self._abort_state(record["id"], exc)
+            self._abort_state(record["id"], exc, rlease)
             rlease.release()
             raise
         lease.release()
@@ -333,7 +333,7 @@ class Creator:
             try:
                 return self._finish(record, plan, decision_ids, rlease)
             except BaseException as exc:
-                self._abort_state(record["id"], exc)
+                self._abort_state(record["id"], exc, rlease)
                 raise
 
     # -- names (step 7) ----------------------------------------------------------------------
@@ -1064,8 +1064,12 @@ class Creator:
                 "busy",
                 f"the lease on {record['id']} was lost during pre-create; nothing unwound",
             )
-        td = self._teardown(record, rlease, clone_lease_, worktree=None)
-        notes = self._unwind(record, plan, None, {}, td)
+        try:
+            td = self._teardown(record, rlease, clone_lease_, worktree=None)
+        except BaseException:  # an interrupt: the unwind still runs, the reservation is kept
+            self._unwind(record, plan, None, {}, None, rlease)
+            raise
+        notes = self._unwind(record, plan, None, {}, td, rlease)
         raise self._script_failed(result, "pre-create", notes, unwound=True, teardown=td)
 
     def _script_failed(
@@ -1137,7 +1141,14 @@ class Creator:
             failed.state = "failed"
             failed.problem = f"the teardown could not run ({type(exc).__name__})"
             with contextlib.suppress(Exception):
-                self.state.set_teardown(record["id"], "failed")
+                held = self.state.reservation(record["id"])
+                self.state.set_teardown(
+                    record["id"],
+                    "failed",
+                    setupcreate.CreateScripts.merged_results(
+                        held["results"] if held else [], failed.results
+                    ),
+                )
             return failed
 
     @staticmethod
@@ -1147,25 +1158,45 @@ class Creator:
             return ""
         return f"; the teardown failed: {td.problem}; the reservation is kept"
 
-    def _release_after_unwind(self, record_id: str, td: setupcreate.TeardownOutcome | None) -> None:
+    def _post_remove_declared(self, record_id: str) -> bool:
+        return self.scripts is not None and "post-remove" in (
+            self.scripts.teardown_events(record_id) or []
+        )
+
+    def _keep_failed_teardown(self, record_id: str, td: setupcreate.TeardownOutcome) -> None:
+        """Store a failed teardown, keeping the stored results of events."""
+        held = self.state.reservation(record_id)
+        self.state.set_teardown(
+            record_id,
+            "failed",
+            setupcreate.CreateScripts.merged_results(held["results"] if held else [], td.results),
+        )
+
+    def _release_after_unwind(
+        self, record_id: str, td: setupcreate.TeardownOutcome | None, rlease: Lease | None
+    ) -> None:
         """The record was deleted by a failed create: its reservation is released only when
         nothing can still be using the values, that is the scripts are disabled or the teardown
-        succeeded. A started one whose teardown failed, was refused or never ran (an interrupt, a
-        lost lease) stays until a human releases it (TODO(#133): ``release``)."""
+        succeeded and the record lease is still held. A started one whose teardown failed, was
+        refused or never ran (an interrupt, a lost lease) stays until a human releases it
+        (TODO(#133): ``release``)."""
         try:
             held = self.state.reservation(record_id)
-            if held is not None and (
-                not held["scripts"] or (td is not None and td.state == "done")
+            if (
+                held is not None
+                and not (rlease is not None and rlease.lost)
+                and (not held["scripts"] or (td is not None and td.state == "done"))
             ):
                 self.state.release_reservation(record_id)
             self._drop_script_copies(record_id)
         except Exception:  # noqa: BLE001 - what is left is reported by reconcile
             pass
 
-    def _abort_state(self, record_id: str, exc: BaseException) -> None:
+    def _abort_state(self, record_id: str, exc: BaseException, rlease: Lease) -> None:
         """A create that ends in an error before ``setup.state`` was settled: ``interrupted`` for
-        an interrupt, ``failed`` for any other error (never turned back, never over ``ok``)."""
-        if self.setup is None:
+        an interrupt, ``failed`` for any other error (never turned back, never over ``ok``). After
+        a lost lease another invocation owns the record and nothing is written."""
+        if self.setup is None or rlease.lost:
             return
         state = "failed" if isinstance(exc, Exception) else "interrupted"
         with contextlib.suppress(Exception):
@@ -1178,7 +1209,7 @@ class Creator:
         ``create_failed`` (with the stage), always in the message when it failed."""
         if not isinstance(err, WtctlError):
             return
-        if td is not None and td.state != "none" and err.code == "create_failed":
+        if td is not None and td.state != "none" and err.code in ("create_failed", "internal"):
             details = err.fields.setdefault("details", {})
             details.setdefault("teardown", td.details())
             if stage is not None:
@@ -1269,12 +1300,14 @@ class Creator:
                 raise kept from exc
             # nothing is on disk: an interrupt or a crash runs no teardown and keeps the
             # reservation; any other failure tears down what the pre-create script may have made
-            td = (
-                self._teardown(record, rlease, lease, worktree=None)
-                if isinstance(exc, Exception)
-                else None
-            )
-            notes = self._unwind(record, plan, created[0] if created else None, written, td)
+            td = None
+            try:
+                if isinstance(exc, Exception):
+                    td = self._teardown(record, rlease, lease, worktree=None)
+            except BaseException:  # an interrupt in the teardown: the unwind still runs
+                self._unwind(record, plan, created[0] if created else None, written, None, rlease)
+                raise
+            notes = self._unwind(record, plan, created[0] if created else None, written, td, rlease)
             self._teardown_error(exc, td, "worktree-add")
             self._annotate(exc, notes)
             raise
@@ -1432,6 +1465,7 @@ class Creator:
         created_sha: str | None,
         written: dict[str, worktrees.UpstreamKey],
         td: setupcreate.TeardownOutcome | None = None,
+        rlease: Lease | None = None,
     ) -> list[str]:
         """A failed create (nothing was added to disk) leaves no branch this call created, no
         upstream key it wrote and no record. Returns what could not be undone. ``td`` is the
@@ -1458,7 +1492,7 @@ class Creator:
             if self.state.delete_record(
                 record["id"], expected="creating", release_unstarted=bool(self.setup)
             ):
-                self._release_after_unwind(record["id"], td)
+                self._release_after_unwind(record["id"], td, rlease)
         except Exception as exc:  # noqa: BLE001
             notes.append(f"record {record['id']} was left `creating` ({exc})")
         return notes
@@ -1665,16 +1699,20 @@ class Creator:
                 written=self._written,
             )
             if td is not None and td.state != "none":
-                if out.done:
+                if out.done and rlease.lost and self._post_remove_declared(record["id"]):
+                    # the lease was lost while the worktree was unwound: post-remove must not run
+                    # now, and the teardown is not done (the reservation is kept)
+                    td.state = "failed"
+                    td.problem = "post-remove was not run: the record lease was lost"
+                    self._keep_failed_teardown(record["id"], td)
+                elif out.done:
                     td = self._teardown(
                         current, rlease, None, worktree=None, events=("post-remove",), out=td
                     )
                 else:
                     td.state = "failed"
                     td.problem = "post-remove was not run: the worktree could not be removed"
-                    self.state.set_teardown(
-                        record["id"], "failed", [r.as_dict() for r in td.results]
-                    )
+                    self._keep_failed_teardown(record["id"], td)
         details = {**details, "unwound": out.done}
         if td is not None and td.state != "none":
             details["teardown"] = td.details()
@@ -1684,7 +1722,7 @@ class Creator:
                 if self.state.delete_record(
                     record["id"], expected="creating", release_unstarted=bool(self.setup)
                 ):
-                    self._release_after_unwind(record["id"], td)
+                    self._release_after_unwind(record["id"], td, rlease)
                 else:
                     notes.append(f"record {record['id']} was not `creating` any more")
             except Exception as exc:  # noqa: BLE001
@@ -1747,11 +1785,19 @@ class Creator:
                 raise
             # no other actor changes a record whose lease is held: a lost compare-and-set is a bug.
             # Activation failed: setup.state failed, and the teardown runs unless the lease is lost
-            self.state.set_setup_state(record["id"], "failed", only_from=("pending",))
+            if not rlease.lost:
+                self.state.set_setup_state(record["id"], "failed", only_from=("pending",))
             current = self.state.get_record(record["id"])
             td = self._teardown(current, rlease, None, worktree=current) if current else None
+            details: dict[str, Any] = {"stage": "activation"}
+            if current is not None:
+                details["record"] = record_object(
+                    current, self.state.bootstrap_summary(record["id"])
+                )
             err = WtctlError(
-                "internal", f"record {record['id']} changed while create held its lease"
+                "internal",
+                f"record {record['id']} changed while create held its lease",
+                details=details,
             )
             self._teardown_error(err, td, "activation")
             raise err from None
