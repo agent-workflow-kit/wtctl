@@ -191,3 +191,28 @@ def test_ensure_dir_refuses_symlink_and_file(
     with pytest.raises(fsafe.FsafeError) as e2:
         fsafe.ensure_dir(anchor, anchor.fd, "f")
     assert e2.value.kind == "not_dir"
+
+
+def test_create_new_file_removes_the_file_when_the_chmod_fails(
+    base: Path, anchor: fsafe.Anchor, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def boom(fd: int, mode: int) -> None:
+        raise OSError(1, "Operation not permitted")
+
+    monkeypatch.setattr(os, "fchmod", boom)
+    with pytest.raises(fsafe.FsafeError):
+        fsafe.create_new_file(anchor.fd, "env")
+    monkeypatch.undo()
+    assert not (base / "env").exists()
+
+
+def test_ensure_dir_takes_a_mode_and_the_umask_applies_to_it(
+    base: Path, anchor: fsafe.Anchor
+) -> None:
+    old = os.umask(0o022)
+    try:
+        fd, created = fsafe.ensure_dir(anchor, anchor.fd, "open", mode=0o777)
+    finally:
+        os.umask(old)
+    os.close(fd)
+    assert created and stat.S_IMODE(os.stat(base / "open").st_mode) == 0o755

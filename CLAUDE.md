@@ -23,7 +23,7 @@ standalone: no harness, bus, shared library or shared contracts package is requi
   it. Behavior may differ only by explicit arguments.
 - Interface first: write `docs/interface.md` and `schemas/` before implementation.
 - Semver. wtctl is 1.0: a breaking interface change is a `!` commit (major bump); the title becomes the changelog line (details go in the PR body). Update `awkit-docs/interface-registry.md`. Never hand-edit CHANGELOG.md or the version.
-- Run `make verify` before every commit.
+- Run `make verify` before every commit. `make test` runs 4 xdist workers (`WORKERS=N` overrides); plain `uv run pytest` is serial.
 - All subprocess and HTTP calls go through `src/wtctl/gateway.py` so tests can substitute fakes.
 - Never run destructive git commands (reset, checkout --, clean, restore, forced push) and never
   kill processes by pattern; signal only exact, verified PIDs this tool started.

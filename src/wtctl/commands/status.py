@@ -10,7 +10,7 @@ from __future__ import annotations
 import re
 from typing import Any
 
-from .. import removal_status
+from .. import removal_content, removal_status
 from ..context import Context, Result
 from ..errors import UsageError
 from ..output import escape_control
@@ -40,6 +40,7 @@ def human(data: dict[str, Any]) -> str:
     for name, c in data["checks"].items():
         if c["status"] not in ("pass",):
             lines.append(f"  {name}: {c['status']} ({len(c['details'])})")
+    lines += removal_content.ignored_summary(data.get("ignored_deletions"))
     if data["human_required"]:
         lines.append("  removal needs a human actor")
     lines += [f"  warning: {w}" for w in data["warnings"]]

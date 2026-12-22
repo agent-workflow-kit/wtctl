@@ -104,7 +104,7 @@ def test_r1_real_mount_at_the_worktree_root_inside_a_user_namespace(tmp_path: Pa
     env = {k: v for k, v in os.environ.items() if k in ("PATH", "HOME", "LANG", "VIRTUAL_ENV")}
     r = subprocess.run(
         [unshare, "-Urm", sys.executable, "-m", "pytest", "-q", "-p", "no:cacheprovider",
-         "-x", str(inner)],
+         f"--basetemp={tmp_path / 'inner-bt'}", "-x", str(inner)],
         capture_output=True, text=True, timeout=300, env=env, check=False, cwd=root,
     )  # fmt: skip
     assert r.returncode == 0, r.stdout[-3000:] + r.stderr[-1000:]

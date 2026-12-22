@@ -23,12 +23,13 @@ import hashlib
 import heapq
 import os
 import stat
-from collections.abc import Callable, Iterator, Mapping, Sequence
+from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import Any
 
 from . import fsafe, fsafe_child, gateway, removalfs
 from .errors import WtctlError
 from .hardgit import Git, PorcelainError, parse_status_v2
+from .setupenv import assigns_any
 
 # -- bounds (fixed constants, not configurable) -----------------------------------------------
 
@@ -640,6 +641,8 @@ def copy_env_files(
     common_dir: str | None = None,
     common_id: str | None = None,
     on_tick: Callable[[], bool | None] | None = None,
+    setup_files: Collection[str] = (),
+    setup_names: Collection[str] = (),
 ) -> list[Copied]:
     """Copy the files matching ``patterns`` from the clone's main worktree into ``wt``.
 
@@ -761,7 +764,18 @@ def copy_env_files(
         skipped[0] += 1
 
     try:
-        _copy_matches(wt, matches, folded, results, fetch, skip, copied, warn)
+        _copy_matches(
+            wt,
+            matches,
+            folded,
+            results,
+            fetch,
+            skip,
+            copied,
+            warn,
+            setup_files={f.casefold() for f in setup_files},
+            setup_names=frozenset(setup_names),
+        )
     finally:
         if skipped[0] > ENV_WARN_CAP:
             warn(f"copy_env: {skipped[0] - ENV_WARN_CAP} more warnings were suppressed")
@@ -777,8 +791,14 @@ def _copy_matches(
     warn: Warn,
     copied: list[Copied],
     raw_warn: Warn,
+    *,
+    setup_files: frozenset[str] | set[str] = frozenset(),
+    setup_names: frozenset[str] = frozenset(),
 ) -> None:
-    """``warn`` is the capped per-file helper; ``raw_warn`` is for the once-only count cap."""
+    """``warn`` is the capped per-file helper; ``raw_warn`` is for the once-only count cap.
+    ``setup_files`` (case-folded) are the worktree setup's env files, which setup writes itself and
+    this copy never touches; a file with a line that assigns one of ``setup_names`` would compete
+    with the worktree's own value, so it is skipped too."""
     for rel in matches:
         shown = _esc("/".join(rel))
         text = "/".join(rel)
@@ -790,6 +810,9 @@ def _copy_matches(
             break
         if _tracked_conflict(rel, folded):
             warn(f"copy_env: {shown!r} is tracked in the worktree; skipped")
+            continue
+        if text.casefold() in setup_files:
+            warn(f"copy_env: {shown!r} is a worktree setup env file; skipped")
             continue
         if rel not in results and not fetch(rel):
             break
@@ -805,6 +828,9 @@ def _copy_matches(
                 kind, str(entry.get("message", kind)) if kind in ("limit", "io") else kind
             )
             warn(f"copy_env: {shown!r} not copied: {_esc(why)}")
+            continue
+        if setup_names and assigns_any(data, setup_names):
+            warn(f"copy_env: {shown!r} assigns a worktree setup variable; skipped")
             continue
         try:
             _write_dest(wt, rel, data)
@@ -1030,12 +1056,15 @@ def run_bootstrap(
     runner: Callable[..., gateway.StepResult] = gateway.run_step,
     on_tick: Callable[[], bool | None] | None = None,
     environ: Mapping[str, str] | None = None,
+    setup_values: Sequence[Mapping[str, str]] = (),
 ) -> Outcome:
     """Bootstrap steps 1 to 5 on the worktree of ``record``.
 
     A create records every new untracked file; a re-run (``rerun``) records only new ignored
     entries and the env files this run itself copied (a re-run never adopts other untracked
-    files, which an agent may have written).
+    files, which an agent may have written). ``setup_values`` are the ``{name, file, value}`` rows
+    of the record's worktree setup reservation: ``copy_env`` leaves those files and their
+    competitors alone.
     """
     caller = os.environ if environ is None else environ
     env = step_env(
@@ -1062,6 +1091,8 @@ def run_bootstrap(
                     common_dir=record.get("common_dir"),
                     common_id=record.get("common_id"),
                     on_tick=on_tick,
+                    setup_files={v["file"] for v in setup_values},
+                    setup_names={v["name"] for v in setup_values},
                 )
         results: list[dict[str, Any]] = []
         failed = False
