@@ -384,8 +384,15 @@ def test_fifo_socket_and_directory_sources_are_not_regular(w: XW) -> None:
     base = Path(s["path"])
     os.mkfifo(base / "fifo")
     sock = socket.socket(socket.AF_UNIX)
-    sock.bind(str(base / "sock"))
-    sock.close()
+    # A socket path is limited to ~108 bytes and the (worker) tmp dir can be longer: bind through
+    # an open directory descriptor, which creates the socket file in `base` all the same.
+    dirfd = os.open(base, os.O_RDONLY | os.O_DIRECTORY)
+    try:
+        sock.bind(f"/proc/self/fd/{dirfd}/sock")
+    finally:
+        os.close(dirfd)
+        sock.close()
+    assert stat.S_ISSOCK((base / "sock").lstat().st_mode)
     (base / "dir").mkdir()
     dest = w.plain_dest()
     assert w.invalid(s, dest, ["fifo", "sock", "dir"]) == {
