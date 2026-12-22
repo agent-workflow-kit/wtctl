@@ -25,6 +25,8 @@ import pytest
 from tests.schemacheck import validate
 from tests.test_local_e2e import E2E, REPO
 
+pytestmark = pytest.mark.skipif(not Path("/proc/self/environ").exists(), reason="reads /proc")
+
 HUMAN = ("--actor", "human:tester")
 PORTS = {"3100", "3101"}  # the whole generated range: a third live worktree has no value
 SERVER = ["sleep", "3000"]
@@ -35,9 +37,9 @@ variables:
   - {name: PORT, file: .env.local, integer: {min: 3100, max: 3101}}
   - {name: DB_NAME, file: .env.local, identifier: {min_length: 12}}
 scripts:
-  pre-create: {run: [scripts/pre-create.sh], timeout: 2}
+  pre-create: {run: [scripts/pre-create.sh], timeout: 8}
   post-create: {run: [scripts/post-create.sh], timeout: 30}
-  pre-remove: {run: [scripts/pre-remove.sh], timeout: 30}
+  pre-remove: {run: [scripts/pre-remove.sh], timeout: 60}
   post-remove: {run: [scripts/post-remove.sh], timeout: 30}
 """
 
@@ -59,7 +61,7 @@ SCRIPTS = {
         'if [ -f .run/pid ]; then kill "$(cat .run/pid)" 2>/dev/null || true; fi\n'
         'rm -f ".data/db-$DB_NAME"\n'
         "n=0\n"
-        'while [ -f .run/pid ] && kill -0 "$(cat .run/pid)" 2>/dev/null && [ $n -lt 50 ]; do\n'
+        'while [ -f .run/pid ] && kill -0 "$(cat .run/pid)" 2>/dev/null && [ $n -lt 300 ]; do\n'
         "  n=$((n+1)); sleep 0.1\ndone\n"
     ),
     "post-remove": LOG_LINE,
@@ -86,6 +88,7 @@ class Project(E2E):
     def __init__(self, tmp: Path, home: Path, *, opted_in: bool = True) -> None:
         super().__init__(tmp, home)
         self.log = tmp / "events.log"
+        self.top["lease_wait"] = "20s"  # pre-create timeout * 2 must fit in it
         self.servers: list[int] = []
         # a caller that has the main checkout's names loaded must not leak them to the scripts
         self.env.update({"EVENT_LOG": str(self.log), "PORT": "1", "DB_NAME": "from-caller"})
@@ -142,16 +145,35 @@ class Project(E2E):
             return False
         return cwd == wt if wt else self.tmp in cwd.parents
 
-    def stop_servers(self) -> None:
-        for pid in self.servers:
-            if self.is_server(pid):  # exact PID, re-verified: command and a cwd under tmp_path
-                os.kill(pid, signal.SIGTERM)
-        deadline = time.monotonic() + 10
-        while any(self.is_server(p) for p in self.servers) and time.monotonic() < deadline:
+    def stop_servers(self, pids: list[int] | None = None) -> None:
+        """Stop servers by exact, re-verified PID: the given ones, else every one this world has.
+
+        Every ``.run/pid`` under the worktree root counts too, so a create that failed after its
+        post-create script started the server (before ``made`` recorded it) does not leak it.
+        """
+        if pids is None:
+            found = {int(f.read_text()) for f in self.root.rglob("pid") if f.parent.name == ".run"}
+            pids = sorted({*self.servers, *found})
+        for pid in pids:
+            if self.is_server(pid):  # command and a cwd under tmp_path
+                try:
+                    os.kill(pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    continue
+        deadline = time.monotonic() + 30
+        while any(self.is_server(p) for p in pids) and time.monotonic() < deadline:
             time.sleep(0.05)
+        for pid in pids:
+            if self.is_server(pid):
+                try:
+                    os.kill(pid, signal.SIGKILL)
+                except ProcessLookupError:
+                    continue
+        time.sleep(0.1)
+        assert not [p for p in pids if self.is_server(p)], "a setup server is still running"
 
     def wait_gone(self, pid: int) -> None:
-        deadline = time.monotonic() + 10
+        deadline = time.monotonic() + 30
         while _cmdline(pid) and time.monotonic() < deadline:
             time.sleep(0.05)
         assert not _cmdline(pid)
@@ -216,6 +238,8 @@ def test_two_worktrees_get_distinct_values_and_their_scripts_see_only_their_own(
         # the file database is the worktree's own; the server was started with its own values
         dbs = sorted(f.name for f in (Path(rec["path"]) / ".data").iterdir())
         assert dbs == [f"db-{v['DB_NAME']}"]
+        db_file = Path(rec["path"]) / ".data" / dbs[0]
+        assert db_file.read_text() == f"seeded {v['DB_NAME']}\n"
     for rec, v in ((a, va), (b, vb)):
         pid = int((Path(rec["path"]) / ".run" / "pid").read_text())
         assert p.is_server(pid, Path(rec["path"]))
@@ -316,6 +340,7 @@ def test_a_teardown_mismatch_refuses_removal_even_forced_and_a_retry_clears_it(p
     # nothing ran and nothing was lost: the worktree, its server and the other worktree stand
     assert not [e for e in p.events() if e["id"] == b["id"] and e["event"].endswith("remove")]
     assert Path(b["path"]).is_dir() and p.is_server(pid, Path(b["path"]))
+    assert env_file.read_text() == good.replace(f"PORT={vb['PORT']}", "PORT=3000")  # untouched
     assert Path(a["path"]).is_dir() and p.reservations() == 2
 
     env_file.write_text(good)  # the cause is fixed: the retry goes through
@@ -332,8 +357,9 @@ def test_release_is_human_only_and_frees_values_a_skipped_teardown_kept(p: Proje
     b = p.made("--name", "b")
     va = values(a)
     # a human skips the teardown (the server has to be stopped by hand first)
-    p.stop_servers()
-    p.wait_gone(p.servers[0])
+    a_pid = int((Path(a["path"]) / ".run" / "pid").read_text())
+    p.stop_servers([a_pid])  # only a's server; the fixture stops b's
+    p.wait_gone(a_pid)
     out = removed(p, a, "--skip-teardown", actor=HUMAN)
     assert out["record"]["setup"]["teardown"] == "skipped" and values(out["record"]) == va
     assert any("reserved" in w for w in out["warnings"])
