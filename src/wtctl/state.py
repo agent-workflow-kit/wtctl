@@ -21,6 +21,7 @@ import threading
 import time
 from collections.abc import Callable, Collection, Iterable, Iterator, Mapping, Sequence
 from contextlib import contextmanager
+from dataclasses import dataclass
 from pathlib import Path
 from typing import TYPE_CHECKING, Any
 
@@ -30,6 +31,7 @@ from .gateway import Gateway, ProcessUnreadable
 
 if TYPE_CHECKING:
     from .context import Context
+    from .setupvalues import ReservedValue
 
 Record = dict[str, Any]
 
@@ -147,6 +149,27 @@ MIGRATIONS: tuple[tuple[int, tuple[str, ...]], ...] = (
             """CREATE TABLE sparse_dirs (
                 record_id TEXT NOT NULL REFERENCES records(id) ON DELETE CASCADE,
                 dir TEXT NOT NULL, PRIMARY KEY (record_id, dir))""",
+        ),
+    ),
+    (
+        4,
+        (
+            # Worktree setup (docs/interface.md, Values). A reservation is its own row, not part of
+            # the record: it names the record by id without a foreign key, so it outlives the
+            # record and the expiry of its tombstone. `started` is set immediately before the first
+            # script runs or env file is written; `scripts` is 0 after --no-bootstrap.
+            """CREATE TABLE setup_reservations (
+                record_id TEXT PRIMARY KEY, repo TEXT NOT NULL, path TEXT NOT NULL,
+                commands TEXT NOT NULL, main_names TEXT NOT NULL,
+                scripts INTEGER NOT NULL CHECK (scripts IN (0,1)),
+                started INTEGER NOT NULL DEFAULT 0 CHECK (started IN (0,1)),
+                created TEXT NOT NULL)""",
+            # One uniqueness rule across every reservation, integer or identifier, of every repo.
+            """CREATE TABLE setup_values (
+                record_id TEXT NOT NULL REFERENCES setup_reservations(record_id)
+                    ON DELETE CASCADE,
+                name TEXT NOT NULL, file TEXT NOT NULL, value TEXT NOT NULL UNIQUE,
+                PRIMARY KEY (record_id, name))""",
         ),
     ),
 )
@@ -288,6 +311,22 @@ def _connect(path: Path) -> sqlite3.Connection:
     conn.row_factory = sqlite3.Row
     conn.execute("PRAGMA foreign_keys = ON")
     return conn
+
+
+@dataclass(frozen=True)
+class ReservationRequest:
+    """The setup values of a create, reserved in the transaction that inserts its record
+    (docs/interface.md, Worktree setup, Values). ``draw`` is called inside that transaction with a
+    function that says whether a value is reserved by any record of any repo, so what it picks
+    cannot be taken by a concurrent create; what it raises aborts the insert (no record, no
+    reservation). ``commands`` is stored as JSON, ``main_names`` the listed names."""
+
+    repo: str
+    path: str
+    commands: Mapping[str, Any]
+    main_names: Sequence[str]
+    scripts: bool
+    draw: Callable[[Callable[[str], bool]], Sequence[ReservedValue]]
 
 
 class State:
@@ -611,20 +650,103 @@ class State:
         holders: Iterable[str] = (),
         ttl: float = LEASE_TTL,
         guard: Callable[[list[Record]], None] | None = None,
+        reserve: ReservationRequest | None = None,
     ) -> tuple[Record, Lease]:
         """Insert a record and take its per-record lease in the same transaction (create).
         ``guard`` is called with the live records read inside that transaction, as in
-        :meth:`insert_record`; what it raises aborts the insert and takes no lease."""
+        :meth:`insert_record`; what it raises aborts the insert and takes no lease. ``reserve``
+        draws and stores the setup values in the same transaction (after the guard, so a refused
+        create reserves nothing); a failure of the draw rolls everything back."""
         name = record_lease(fields["id"])
         with self._txn() as c:
             if guard is not None:
                 guard(self.records())
             self._insert(c, fields, labels, holders)
+            if reserve is not None:
+                self._reserve(c, fields["id"], reserve)
             lease = self._insert_lease(c, name, ttl)
         lease._start_heartbeat()
         got = self.get_record(fields["id"])
         assert got is not None
         return got, lease
+
+    def _reserve(self, c: sqlite3.Connection, record_id: str, req: ReservationRequest) -> None:
+        def taken(value: str) -> bool:
+            return (
+                c.execute("SELECT 1 FROM setup_values WHERE value = ?", (value,)).fetchone()
+                is not None
+            )
+
+        values = req.draw(taken)
+        try:
+            c.execute(
+                "INSERT INTO setup_reservations(record_id, repo, path, commands, main_names,"
+                " scripts, created) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (
+                    record_id,
+                    req.repo,
+                    req.path,
+                    json.dumps(req.commands, sort_keys=True),
+                    json.dumps(list(req.main_names)),
+                    int(req.scripts),
+                    self._now(),
+                ),
+            )
+            c.executemany(
+                "INSERT INTO setup_values(record_id, name, file, value) VALUES (?, ?, ?, ?)",
+                [(record_id, v.name, v.file, v.value) for v in values],
+            )
+        except sqlite3.IntegrityError as exc:  # the draw checked under this lock: a bug if it hits
+            raise _internal(f"setup reservation of {record_id} was refused: {exc}") from exc
+
+    def reservation(self, record_id: str) -> dict[str, Any] | None:
+        """The reservation of a record: ``repo``, ``path``, ``commands``, ``main_names``,
+        ``scripts``, ``started`` and ``values`` (``[{name, file, value}]`` in name order); None
+        when it has none (not opted in, or released)."""
+        row = self._conn.execute(
+            "SELECT * FROM setup_reservations WHERE record_id = ?", (record_id,)
+        ).fetchone()
+        if row is None:
+            return None
+        values = self._conn.execute(
+            "SELECT name, file, value FROM setup_values WHERE record_id = ? ORDER BY name",
+            (record_id,),
+        ).fetchall()
+        return {
+            "repo": row["repo"],
+            "path": row["path"],
+            "commands": json.loads(row["commands"]),
+            "main_names": json.loads(row["main_names"]),
+            "scripts": bool(row["scripts"]),
+            "started": bool(row["started"]),
+            "values": [dict(v) for v in values],
+        }
+
+    def reserved_value(self, value: str) -> bool:
+        """Whether any reservation holds ``value``."""
+        return (
+            self._conn.execute("SELECT 1 FROM setup_values WHERE value = ?", (value,)).fetchone()
+            is not None
+        )
+
+    def mark_setup_started(self, record_id: str) -> bool:
+        """Mark setup started: call immediately before the first script runs or the first env
+        file is written, whichever comes first. Idempotent; False when there is no reservation."""
+        # TODO(#129): called before the first env file is written; TODO(#130) before a script
+        with self._txn() as c:
+            cur = c.execute(
+                "UPDATE setup_reservations SET started = 1 WHERE record_id = ?", (record_id,)
+            )
+            return cur.rowcount == 1
+
+    def release_unstarted(self, record_id: str) -> bool:
+        """Drop the reservation of a record whose setup never started (nothing can be using the
+        values); a started one is kept. True when a row was deleted."""
+        with self._txn() as c:
+            cur = c.execute(
+                "DELETE FROM setup_reservations WHERE record_id = ? AND started = 0", (record_id,)
+            )
+            return cur.rowcount == 1
 
     def _insert(
         self,

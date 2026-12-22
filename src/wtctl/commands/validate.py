@@ -136,7 +136,7 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
     looked at at all (no git command, no ``.worktree`` read). An invalid declaration or env file is
     ``config_invalid``; one that cannot be checked (no clone, no readable ``HEAD``) is a warning.
     Runs nothing; writes only a private temporary directory, removed again."""
-    from .. import setupload  # imported only when a repo is opted in
+    from .. import setupenv, setupload  # imported only when a repo is opted in
     from ..gitsetup import tmp_root
 
     cfg = ctx.config
@@ -162,7 +162,7 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
                 git = Git(ctx.gateway, git_bin, str(tmp_root()))
             git_dir = setupload.clone_git_dir(rc.clone)
             head = setupload.resolve_head(git, git_dir)
-            setupload.load_setup(
+            loaded = setupload.load_setup(
                 git,
                 git_dir,
                 head,
@@ -170,7 +170,16 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
                 token_envs=cfg.token_envs,
                 lease_wait_s=cfg.lease_wait_s,
             )
-            # TODO(#128): setup_value_embedded needs the main checkout's env files (read there)
+            if loaded is not None and loaded.declaration.variables:
+                main = setupenv.read_declared(rc.clone, loaded.declaration)
+                for file, variable in setupenv.embedded(loaded.declaration, main):
+                    warnings.append(
+                        {
+                            "code": "setup_value_embedded",
+                            "key": f"{key}.{variable}",
+                            "message": setupenv.embedded_message(file, variable),
+                        }
+                    )
         except setupload.SetupError as exc:
             if exc.cause == setupload.CAUSE_UNREADABLE:
                 warnings.append(
