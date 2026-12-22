@@ -28,6 +28,7 @@ from tests.test_local_removal import (
     wt_of,
 )
 from tests.test_no_remote import NR
+from wtctl import removal_content, remover
 from wtctl.commands import status as status_cmd
 
 
@@ -128,6 +129,24 @@ def test_unicode_case_and_control_names(w: NR) -> None:
     assert s["ignored_deletions"]["count"] == 3
     assert removed(w, rec)["ignored_deletions"]["count"] == 3
     assert gone(rec)
+
+
+def test_control_characters_in_ignored_names_are_escaped_in_human_output(w: NR) -> None:
+    """The listing is untrusted text: no raw ESC or newline reaches the status text or the TTY
+    summary (``Remover._summary`` escapes each line the same way)."""
+    rec = made(w)
+    name = "bad\x1b[31mred\nnext.secret"
+    (wt_of(rec) / name).write_text("s")
+    s = status(w, rec["id"])
+    assert s["ignored_deletions"]["count"] == 1
+    for text in (
+        status_cmd.human(s),
+        "\n".join(
+            remover._escape(x) for x in removal_content.ignored_summary(s["ignored_deletions"])
+        ),
+    ):
+        assert "\x1b" not in text and "bad" in text
+        assert not any(line.startswith("next.secret") for line in text.split("\n"))
 
 
 def test_files_named_like_git_internals_are_just_ignored_files(w: NR) -> None:
