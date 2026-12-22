@@ -328,6 +328,13 @@ def test_the_child_environment_keeps_isolation_over_a_token_named_like_it(tmp_pa
     ("argv", "ok"),
     [(["gh", "auth", "token", "--hostname", "{host}"], True),
      (["/usr/bin/glab", "auth", "token"], True),
+     (["glab", "config", "get", "token", "--host", "{host}"], True),
+     (["/usr/bin/glab", "config", "get", "token"], True),
+     (["glab", "config", "get", "token", "--host"], False),
+     (["glab", "config", "get", "token", "--host", "h", "x"], False),
+     (["glab", "config", "get", "editor"], False), (["glab", "config", "set", "token", "x"], False),
+     (["glab", "config", "get", "token", "--global"], False), (["glab", "config"], False),
+     (["gh", "config", "get", "token"], False),
      (["gh", "api", "-X", "DELETE", "/repos/o/r"], False), (["gh"], False),
      (["/opt/bin/gh", "repo", "delete", "o/r"], False), (["glab", "auth", "login"], False),
      (["gh", "token", "auth"], False), (["pass", "show", "forge/token"], True),
@@ -338,7 +345,7 @@ def test_the_child_environment_keeps_isolation_over_a_token_named_like_it(tmp_pa
      (["perl", "-e", "1"], False), (["ruby", "-e", "1"], False), (["node", "-e", "1"], False),
      (["busybox", "sh"], False)],
 )  # fmt: skip
-def test_a_forge_cli_token_command_may_only_run_auth_token(argv: list[str], ok: bool) -> None:
+def test_a_forge_cli_token_command_may_only_print_the_token(argv: list[str], ok: bool) -> None:
     env = {GITHUB.var("TOKEN_COMMAND"): json.dumps(argv)}
     assert (liveenv.token_command(GITHUB, env) == argv) is ok
     assert liveenv.token_command_is_read_only(argv) is ok
@@ -359,7 +366,10 @@ def test_token_command_needs_its_binary_and_a_json_argv() -> None:
         == "the gh binary is not on PATH"
     )
     assert liveenv.token_command(GITHUB, base) == list(liveenv.DEFAULT_GITHUB_TOKEN_COMMAND)
-    assert liveenv.token_command(GITLAB, base) is None
+    assert liveenv.token_command(GITLAB, base) == list(liveenv.DEFAULT_GITLAB_TOKEN_COMMAND)
+    assert liveenv.DEFAULT_GITLAB_TOKEN_COMMAND == (
+        "glab", "config", "get", "token", "--host", "{host}",
+    )  # fmt: skip
     bad = {**base, GITHUB.var("TOKEN_COMMAND"): "not json"}
     assert liveenv.token_command(GITHUB, bad) is None
     good = {**base, GITLAB.var("TOKEN_COMMAND"): '["glab", "auth", "token", "{host}"]'}

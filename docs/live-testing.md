@@ -91,8 +91,8 @@ suite sets itself (`HOME`, `PATH`, `XDG_*`, `GIT_*`, `SSH_*`, `WTCTL_*`, `LC_*`,
 | `WTCTL_LIVE_GITLAB_PRIVATE_REPO` | private | private repository on gitlab.com |
 | `WTCTL_LIVE_GITHUB_TOKEN_ENV` | private | name of the variable holding a github.com read token |
 | `WTCTL_LIVE_GITLAB_TOKEN_ENV` | private | name of the variable holding a gitlab.com read token |
-| `WTCTL_LIVE_GITHUB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["gh","auth","token","--hostname","{host}"]`; `gh` and `glab` may only run `auth token` |
-| `WTCTL_LIVE_GITLAB_TOKEN_COMMAND` | token command | JSON argv printing a gitlab.com token (no default: depends on your `glab`) |
+| `WTCTL_LIVE_GITHUB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["gh","auth","token","--hostname","{host}"]`; `gh` and `glab` may only print the token (`auth token`; for `glab`, `config get token [--host H]`) |
+| `WTCTL_LIVE_GITLAB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["glab","config","get","token","--host","{host}"]` (checked with `glab` 1.141.0, which has no `auth token`; it prints nothing, exit 0, when no token is stored in the config file, so the test skips) |
 | `WTCTL_LIVE_GITHUB_CONFIG_DIR` | token command (optional) | `gh` config directory handed to the command as `GH_CONFIG_DIR` (default: `$XDG_CONFIG_HOME/gh`, when it exists) |
 | `WTCTL_LIVE_GITLAB_CONFIG_DIR` | token command (optional) | the same for `glab` (`GLAB_CONFIG_DIR`; default `$XDG_CONFIG_HOME/glab-cli`) |
 | `WTCTL_LIVE_GITHUB_PUSH_REPO` | push | disposable repository on github.com |
@@ -117,8 +117,8 @@ wtctl itself. It must print the token under those conditions; if it prints nothi
 skipped with a message saying so. Its output is scrubbed from everything a test prints and scanned
 for in every file the run wrote.
 
-A forge CLI token command may only be `gh auth token` or `glab auth token` style (anything else
-of `gh` or `glab` is refused), and shells, interpreters and wrappers (`sh`, `bash`, `zsh`, `dash`,
+A forge CLI token command may only be `gh auth token`, `glab auth token` or `glab config get token
+[--host H]` (anything else of `gh` or `glab` is refused), and shells, interpreters and wrappers (`sh`, `bash`, `zsh`, `dash`,
 `env`, `xargs`, `python*`, `perl`, `ruby`, `node`, `busybox`) are refused. The remaining limit:
 the command runs with your real CLI config directory, so use only read commands of that kind (a
 password-manager `show` command, say); the suite cannot vet an arbitrary program.

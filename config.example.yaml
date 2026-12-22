@@ -54,6 +54,7 @@ hosts: {}
 #       clone_url: "https://{host}/{path}.git"
 #       token_env: null          # e.g. GH_TOKEN; used when set and non-empty
 #       token_command: null      # e.g. [gh, auth, token, --hostname, "{host}"]
+#                                # GitLab: [glab, config, get, token, --host, "{host}"] (glab 1.141; no `auth token`)
 #       token_user: x-access-token
 
 create:

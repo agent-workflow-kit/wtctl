@@ -25,6 +25,9 @@ REAL_HOME = ENV_SNAPSHOT.get("HOME", "")
 
 DEFAULT_PUSH_PREFIX = "wtctl-live-"
 DEFAULT_GITHUB_TOKEN_COMMAND = ("gh", "auth", "token", "--hostname", "{host}")
+# glab 1.141 has no ``auth token``; ``config get token`` prints the stored token (an empty
+# stdout, exit 0, when none is stored for the host).
+DEFAULT_GITLAB_TOKEN_COMMAND = ("glab", "config", "get", "token", "--host", "{host}")
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,7 @@ class Forge:
 
 
 GITHUB = Forge("github", "github.com", "gh", "GH_CONFIG_DIR", "gh", DEFAULT_GITHUB_TOKEN_COMMAND)
-GITLAB = Forge("gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", None)
+GITLAB = Forge("gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", DEFAULT_GITLAB_TOKEN_COMMAND)
 FORGES: dict[str, Forge] = {GITHUB.key: GITHUB, GITLAB.key: GITLAB}
 
 
@@ -89,7 +92,7 @@ def _forge_vars() -> list[EnvVar]:
             ),
             EnvVar(
                 f.var("TOKEN_COMMAND"),
-                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory ({'default: gh auth token --hostname {host}' if f.key == 'github' else 'required for the token_command test'}); gh and glab may only run `auth token`",
+                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory (default: {' '.join(f.default_token_command or ())}); gh and glab may only print the token (`auth token`, glab: `config get token`)",
             ),
             EnvVar(
                 f.var("CONFIG_DIR"),
@@ -197,7 +200,14 @@ def token_command_is_read_only(argv: list[str]) -> bool:
     if program in REFUSED_TOKEN_COMMAND_PROGRAMS or program.startswith("python"):
         return False
     if program in ALLOWED_TOKEN_COMMAND_CLIS:
-        return argv[1:3] == ["auth", "token"]
+        if argv[1:3] == ["auth", "token"]:
+            return True
+        # glab prints its stored token with ``config get token [--host H]``, nothing more.
+        rest = argv[1:]
+        return program == "glab" and (
+            rest == ["config", "get", "token"]
+            or (len(rest) == 5 and rest[:3] == ["config", "get", "token"] and rest[3] == "--host")
+        )
     return True
 
 
@@ -306,7 +316,7 @@ def unmet(
         if argv is None:
             return (
                 f"set {forge.var('TOKEN_COMMAND')} to a JSON argv "
-                "(gh and glab may only run `auth token`)"
+                "(gh and glab may only print the token: `auth token`, glab `config get token`)"
             )
         if not which(argv[0]):
             return f"the {argv[0]} binary is not on PATH"
