@@ -903,7 +903,7 @@ class Creator:
             raise setupload.create_failed(exc) from None
         for file, variable in setupenv.embedded(self.setup.declaration, self.main_env):
             self.warnings.append(setupenv.embedded_message(file, variable))
-        # TODO(#129): write the env files (step 13a); TODO(#130): pre-create and post-create
+        # the env files are written in step 13a (_write_setup_env); TODO(#130): scripts
 
     # -- the record (step 12) ----------------------------------------------------------------
 
@@ -1216,9 +1216,9 @@ class Creator:
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"the upstream of {plan.branch} was left ({exc})")
         try:
-            # nothing wrote an env file or ran a script (TODO(#129), TODO(#130): they mark setup
-            # started first, and a started reservation is kept for teardown, #131); the release is
-            # in the delete's transaction
+            # a reservation is released only while setup never started (the env files mark it
+            # started right before the first write; scripts do the same, TODO(#130)); a started one
+            # is kept for teardown (TODO(#131)). The release is in the delete's transaction
             self.state.delete_record(
                 record["id"], expected="creating", release_unstarted=bool(self.setup)
             )
@@ -1256,6 +1256,7 @@ class Creator:
                 rerun=False,
                 warn=self.warnings.append,
                 on_tick=bootstrapper.lease_ticker(rlease),
+                setup_values=(self.state.reservation(record["id"]) or {}).get("values", []),
             )
             if rlease.lost:
                 raise WtctlError(
@@ -1339,6 +1340,45 @@ class Creator:
             step="the setup check",
         )
 
+    def _write_setup_env(self, record: Record, rlease: Lease) -> None:
+        """Create order step 13a: write the worktree's env files with the reserved values. Setup is
+        marked started immediately before the first write (a reservation that was never started is
+        released by an unwind; a started one is kept for teardown). Any failure unwinds what this
+        create made (the env files are exempt from the content check by their exact path)."""
+        if self.setup is None:
+            return
+        reservation = self.state.reservation(record["id"])
+        assert reservation is not None and self.main_env is not None
+        current = self.state.get_record(record["id"])
+        assert current is not None
+        why: str | None = None
+        try:
+            if rlease.lost:
+                raise WtctlError("busy", f"the lease on {record['id']} was lost before env files")
+            with bootstrapper.open_worktree(
+                current["path"], current["admin_dir"], current["dir_id"]
+            ) as wt:
+                setupenv.write_env_files(
+                    self.res.clone_path,
+                    wt.anchor,
+                    reservation["values"],
+                    main_values=self.main_env.values,
+                    mark_started=lambda: self.state.mark_setup_started(record["id"]),
+                )
+            return
+        except setupload.SetupError as exc:
+            why = exc.message
+        except (fsafe.FsafeError, OSError) as exc:
+            why = f"an env file could not be written ({getattr(exc, 'kind', None) or exc})"
+        raise self._unwind_added(
+            record,
+            rlease,
+            what=f"the worktree's env files could not be written: {why}",
+            details={"cause": "setup_failed", "stage": "env-files"},
+            message=lambda text: text,
+            step="the env files",
+        )
+
     def _unwind_added(
         self,
         record: Record,
@@ -1412,6 +1452,12 @@ class Creator:
             self.settings.bootstrap.steps and self.settings.bootstrap.auto and not o.no_bootstrap
         )
         self._check_setup_start(record, plan, rlease)
+        self._write_setup_env(record, rlease)
+        # TODO(#130): scripts (pre-create before the worktree is added, post-create after bootstrap)
+        # TODO(#131): teardown on a setup failure, and the record's setup state. Also: a failed
+        # env write unwinds the worktree (documented deviation) instead of keeping it with
+        # setup.state failed, and the started reservation it keeps can have no file written
+        # (mark_started runs before the first destination is created).
         outcome: bootstrapper.Outcome | None = None
         if o.copy_env or run_the_steps:
             outcome = self._bootstrap(record, plan, rlease, run_the_steps)

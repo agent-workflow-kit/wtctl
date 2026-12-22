@@ -21,6 +21,7 @@ exist on Linux only; macOS compares ``st_dev``.
 
 from __future__ import annotations
 
+import contextlib
 import errno
 import os
 import re
@@ -1031,18 +1032,21 @@ def create_new_file(dir_fd: int, name: str, *, mode: int = 0o600, forbid_git: bo
         os.fchmod(fd, mode)
     except OSError as exc:
         os.close(fd)
+        with contextlib.suppress(OSError):
+            os.unlink(name, dir_fd=dir_fd)
         raise _map_oserror(exc, name) from exc
     return fd
 
 
 def ensure_dir(
-    anchor: Anchor, parent_fd: int, name: str, *, forbid_git: bool = True
+    anchor: Anchor, parent_fd: int, name: str, *, forbid_git: bool = True, mode: int = 0o700
 ) -> tuple[int, bool]:
-    """``mkdirat`` (mode 0700) if missing, then open it no-follow. Returns ``(fd, created)``."""
+    """``mkdirat`` (``mode``, default 0700; the umask applies) if missing, then open it no-follow.
+    Returns ``(fd, created)``."""
     check_component(name, forbid_git=forbid_git)
     created = True
     try:
-        os.mkdir(name, 0o700, dir_fd=parent_fd)
+        os.mkdir(name, mode, dir_fd=parent_fd)
     except FileExistsError:
         created = False
     except OSError as exc:
