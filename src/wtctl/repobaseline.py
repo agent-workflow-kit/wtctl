@@ -60,8 +60,16 @@ class Item:
     sha256: str
     detail: str | None = None  # incomplete or mount_point
     anchor_id: str | None = None  # "<dev>:<ino>" of an external core.hooksPath directory
+    # Which bound made the item ``incomplete`` (``file``, ``bytes`` or ``entries``) and its value:
+    # only for the hint, never recorded, compared or hashed (a changed item is not recorded).
+    bound: str | None = field(default=None, compare=False)
+    bound_limit: int | None = field(default=None, compare=False)
+    bound_file: str | None = field(default=None, compare=False)  # the file, inside a directory item
 
     def __post_init__(self) -> None:
+        if isinstance(self.detail, Detail) and self.bound is None:
+            object.__setattr__(self, "bound", self.detail.bound)
+            object.__setattr__(self, "bound_file", self.detail.file)
         # a name that is not valid UTF-8 (undecodable bytes arrive as lone surrogates) could not be
         # stored or printed: it becomes its bytes in hex behind a marker no real item starts with
         object.__setattr__(self, "path", _printable(self.path))
@@ -72,7 +80,11 @@ class Item:
         return (self.cls, self.path, self.key)
 
     def to_json(self) -> dict[str, Any]:
-        return dataclasses.asdict(self)
+        d = dataclasses.asdict(self)
+        for k in ("bound", "bound_limit", "bound_file"):
+            if d[k] is None:
+                del d[k]  # the stored shape has neither
+        return d
 
     @classmethod
     def from_json(cls, d: dict[str, Any]) -> Item:
@@ -181,7 +193,24 @@ def _dedupe(items: list[Item]) -> list[Item]:
 
 
 class Stop(Exception):
-    """A bound was reached: the item being read and the rest are ``incomplete``."""
+    """A bound was reached: the item being read and the rest are ``incomplete``. ``args[0]`` is
+    ``entries``, ``bytes`` (the total) or ``file``; ``file`` is the path (below the walked
+    directory) of the file being read when it tripped."""
+
+    file: str | None = None
+
+
+class Detail(str):
+    """``incomplete`` that remembers which bound caused it (still equal to the plain string)."""
+
+    bound: str | None = None
+    file: str | None = None
+
+    def __new__(cls, text: str, bound: str | None = None, file: str | None = None) -> Detail:
+        obj = super().__new__(cls, text)
+        obj.bound = bound
+        obj.file = file
+        return obj
 
 
 class Budget:
@@ -231,6 +260,10 @@ def _sha(b: bytes) -> str:
 def _detail_for(exc: fsafe.FsafeError | Stop) -> str:
     if isinstance(exc, fsafe.FsafeError) and exc.kind in ("mount_point", "identity"):
         return "mount_point"
+    if isinstance(exc, Stop):
+        return Detail("incomplete", str(exc.args[0]), exc.file)
+    if isinstance(exc, fsafe.FsafeError) and exc.kind == "limit":
+        return Detail("incomplete", "entries")
     return "incomplete"
 
 
@@ -303,6 +336,9 @@ class Tree:
         try:
             st = self.anchor.fs.fstat(fd)
             sha, data = _read_fd(fd, self.budget, keep=False)
+        except Stop as exc:
+            exc.file = "/".join(parts)
+            raise
         finally:
             os.close(fd)
         return sha, bool(st.mode & 0o111), data
@@ -369,11 +405,7 @@ class Tree:
                     self.links.append(e.path)
                 h.update(b"%d:" % len(rel) + rel + f"|{typ}|{sha}|{x}\n".encode())
         except (fsafe.FsafeError, Stop, OSError) as exc:
-            status = (
-                "mount_point"
-                if isinstance(exc, fsafe.FsafeError) and exc.kind in ("mount_point", "identity")
-                else "incomplete"
-            )
+            status = "incomplete" if isinstance(exc, OSError) else _detail_for(exc)
         finally:
             sub.close()
             self.budget.entries -= progress[0]
@@ -511,8 +543,8 @@ def follow_inner(
                 uncovered_ok=_inner_ok(cls, f"{display_root}/{sub}", uncovered_ok),
                 active=active,
             )
-        except Stop:
-            got = [_link_item(cls, f"{display_root}/{sub}", EMPTY, "incomplete")]
+        except Stop as exc:
+            got = [_link_item(cls, f"{display_root}/{sub}", EMPTY, _detail_for(exc))]
         out += got
     return out
 
@@ -636,8 +668,9 @@ class GitCollector:
             if exc.kind in ("missing", "not_dir"):
                 return None, None
             return Item("git", path, None, "file", EMPTY, _detail_for(exc)), None
-        except (Stop, OSError):
-            return Item("git", path, None, "file", EMPTY, "incomplete"), None
+        except (Stop, OSError) as exc:
+            detail = _detail_for(exc) if isinstance(exc, Stop) else "incomplete"
+            return Item("git", path, None, "file", EMPTY, detail), None
 
     def _dir_item(
         self,
@@ -707,8 +740,8 @@ class GitCollector:
                     self._problem(path, "incomplete")
                     continue
                 self._flatten(target, depth + 1, out)
-        except Stop:
-            self._problem(path, "incomplete")
+        except Stop as exc:
+            self._problem(path, _detail_for(exc))
 
     def _config_root(self, path: str, *, applies: bool = True) -> None:
         """One root config file's items. ``applies``: git reads this file for the record, so its
@@ -1196,7 +1229,8 @@ def compute(spec: Spec, *, runner: Runner | None = None) -> Baseline:
     for cls, op in (("git", "baseline_git"), ("claude", "baseline_claude")):
         args = {**base, "limit": spec.limit - entries, "max_total": spec.max_total - bytes_}
         if args["limit"] < 0 or args["max_total"] < 0:
-            items.append(Item(cls, ".", None, "directory", EMPTY, "incomplete"))
+            bound = "entries" if args["limit"] < 0 else "bytes"
+            items.append(Item(cls, ".", None, "directory", EMPTY, Detail("incomplete", bound)))
             continue
         res = run(op, args)
         if not res.ok or res.value is None:
@@ -1205,6 +1239,13 @@ def compute(spec: Spec, *, runner: Runner | None = None) -> Baseline:
         items += [Item.from_json(d) for d in res.value["items"]]
         entries += int(res.value["entries"])
         bytes_ += int(res.value["bytes"])
+    limits = {"file": spec.max_file, "bytes": spec.max_total, "entries": spec.limit}
+    items = [
+        dataclasses.replace(i, bound_limit=limits.get(i.bound or ""))
+        if i.bound and i.bound_limit is None
+        else i
+        for i in items
+    ]
     final = _dedupe(items)
     return Baseline(final, digest_of(final), entries, bytes_)
 

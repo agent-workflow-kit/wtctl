@@ -40,7 +40,9 @@ class Outcome:
 
 
 def positions(baseline_items: list[Any], limit: int = 5) -> list[dict[str, str]]:
-    """The baseline items that could not be computed, as ``{path, detail}`` (at most ``limit``)."""
+    """The baseline items that could not be computed, as ``{path, detail}`` (at most ``limit``).
+    The bound that tripped (``bound``, ``bound_limit``) stays out of the JSON shape: it is read
+    back by ``remedy`` and ``incomplete_message`` through ``bound_notes``."""
     return [
         {"path": fsafe.escape_for_details(i.path), "detail": str(i.detail)}
         for i in baseline_items
@@ -48,20 +50,59 @@ def positions(baseline_items: list[Any], limit: int = 5) -> list[dict[str, str]]
     ][:limit]
 
 
-def remedy(items: list[dict[str, str]]) -> str:
+def bound_notes(baseline_items: list[Any], limit: int = 5) -> list[str]:
+    """One sentence per distinct bound that tripped, with its value and the first path it
+    tripped at, naming a setting only where that setting controls the bound."""
+    seen: dict[str, str] = {}
+    for i in baseline_items:
+        if i.detail and i.bound and i.bound not in seen:
+            where = i.path
+            if i.bound_file and i.type == "directory":
+                where = f"{where}/{i.bound_file}" if where != "." else i.bound_file
+            seen[i.bound] = fsafe.escape_for_details(where)
+    notes = []
+    for bound, path in list(seen.items())[:limit]:
+        value = next(i.bound_limit for i in baseline_items if i.bound == bound)
+        if bound == "entries":
+            notes.append(
+                f"the entry bound ({value} entries per computation) was exceeded at {path}"
+            )
+        else:
+            kind = "per-file" if bound == "file" else "total"
+            notes.append(f"the {kind} byte bound ({value} bytes) was exceeded at {path}")
+    return notes
+
+
+def remedy(items: list[dict[str, str]], notes: list[str] | None = None) -> str:
     """What to do about positions that blocked the baseline."""
     if any(i["detail"] == "mount_point" for i in items):
         return (
             "make the listed paths live on the clone's file system (a symlink to another device "
             "or mount is refused at these positions), or remove the symlink, then run it again"
         )
-    return "raise remove.nested_scan_limit or shrink the listed trees, then run it again"
+    if notes:
+        tail = []
+        if any("byte bound" in n for n in notes):
+            tail.append(
+                "no setting controls the byte bounds: shrink or untrack the file or files that "
+                "exceed them"
+            )
+        if any("entry bound" in n for n in notes):
+            tail.append("raise remove.nested_scan_limit or shrink the listed trees")
+        return "; ".join([*notes, *tail]) + ", then run it again"
+    return (
+        "a baseline bound or deadline was reached: shrink or untrack the listed trees "
+        "(remove.nested_scan_limit raises only the entry bound, nothing raises the byte bounds), "
+        "then run it again"
+    )
 
 
-def incomplete_message(prefix: str, items: list[dict[str, str]], *, total: int) -> str:
+def incomplete_message(
+    prefix: str, items: list[dict[str, str]], *, total: int, notes: list[str] | None = None
+) -> str:
     shown = ", ".join(f"{i['path']} ({i['detail']})" for i in items)
     more = f" and {total - len(items)} more" if total > len(items) else ""
-    return f"{prefix}: {shown}{more}; {remedy(items)}"
+    return f"{prefix}: {shown}{more}; {remedy(items, notes)}"
 
 
 def unwind_worktree(
