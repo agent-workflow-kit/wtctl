@@ -166,3 +166,47 @@ def test_a_throwaway_with_a_replaced_directory_is_left(w: RC) -> None:
     data = w.reconciled()
     assert (Path(rec["path"]) / "mine.txt").read_text() == "keep"
     assert w.row(rec["id"])["state"] == "gone" and w.kinds(data) == ["stray", "stray"]
+
+
+def reserve(w: RC, rid: str, *, started: int) -> None:
+    """A reservation of worktree setup for the record, as the create makes it."""
+    w.update(
+        "INSERT INTO setup_reservations(record_id, repo, path, commands, main_names, scripts,"
+        " started, created) VALUES (?, 'r', '/o', '{}', '[]', 1, ?, 't')",
+        rid, started,
+    )  # fmt: skip
+    w.update("INSERT INTO setup_values VALUES (?, 'P', '.env', '3150')", rid)
+
+
+def test_a_cut_off_setup_is_interrupted_and_never_reused(w: RC) -> None:
+    rec = w.wt(holder="agent-1")
+    crash_after_add(w, rec)
+    reserve(w, rec["id"], started=1)
+    w.reconciled()
+    assert w.row(rec["id"])["state"] == "active"
+    held = w.rows("SELECT setup_state, started FROM setup_reservations")[0]
+    assert (held["setup_state"], held["started"]) == ("interrupted", 1)
+    again = w.run("create", "--repo", REPO, "--branch", rec["branch"], "--name", "one",
+                  "--no-bootstrap", "--holder", "agent-1")  # fmt: skip
+    assert again.code == 20  # not `reused`: it refuses and names the record
+    assert again.json()["error"]["holder_id"] == rec["id"]
+
+
+@pytest.mark.parametrize(("started", "left"), [(0, 0), (1, 1)])
+def test_a_create_gone_before_setup_started_releases_its_values(
+    w: RC, started: int, left: int
+) -> None:
+    rid = w.plant_creating(branch=None, name="ghost")
+    reserve(w, rid, started=started)
+    w.update("UPDATE records SET common_dir=?, base_dir=? WHERE id=?",
+             str(w.clone / ".git"), str(w.root.resolve() / "worktrees"), rid)  # fmt: skip
+    (w.root.resolve() / "worktrees").mkdir(parents=True, exist_ok=True)
+    w.run("list")
+    st = State(w.db, Gateway())
+    st.record_anchor(str(w.root.resolve() / "worktrees"), _ident(w.root.resolve() / "worktrees"))
+    st.close()
+    w.reconciled()
+    assert w.row(rid)["state"] == "gone"
+    # reconcile runs no script: a started reservation is kept, an unstarted one holds nothing
+    assert len(w.rows("SELECT 1 FROM setup_reservations")) == left
+    assert len(w.rows("SELECT 1 FROM setup_values")) == left

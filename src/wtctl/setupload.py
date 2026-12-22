@@ -14,7 +14,7 @@ Nothing here runs a script or writes outside a private directory that is removed
 
 Seams: the env files are read and written by ``setupenv`` and the scripts are run by
 ``setupscripts`` (the script blobs read here are its ``pre-create`` copy and the saved copies kept
-with the reservation); TODO(#131) teardown.
+with the reservation); the teardown of a failed create is in setupcreate.
 """
 
 from __future__ import annotations

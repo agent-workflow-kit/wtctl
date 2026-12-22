@@ -75,10 +75,13 @@ def _closes(rest: str) -> bool:
     return False
 
 
-def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assignment]:
+def parse_env(
+    text: str, names: Collection[str], label: str, *, require_all: bool = True
+) -> dict[str, Assignment]:
     """The one assignment of each name of ``names``. A name with no assignment line, with two, or
     whose line does not follow the grammar is a :class:`SetupError` (``env_file``); the message
-    names the file and the variable, never a value."""
+    names the file and the variable, never a value. With ``require_all`` False a name that has no
+    assignment line is simply absent from the result (the other refusals stay)."""
     wanted = set(names)
     found: dict[str, Assignment] = {}
     if text.startswith("\ufeff"):
@@ -118,8 +121,9 @@ def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assign
             raise SetupError(f"{label}: {name} is assigned more than once", CAUSE_ENV_FILE)
         value = next(g for g in (v.group("dq"), v.group("sq"), v.group("bare")) if g is not None)
         found[name] = Assignment(name, value, index)
-    for name in sorted(wanted - found.keys()):
-        raise SetupError(f"{label}: {name} is not assigned", CAUSE_ENV_FILE)
+    if require_all:
+        for name in sorted(wanted - found.keys()):
+            raise SetupError(f"{label}: {name} is not assigned", CAUSE_ENV_FILE)
     return found
 
 
@@ -397,12 +401,82 @@ def write_env_files(
         anchor.close()
     if not planned:
         return []
-    # TODO(#131): a failed write unwinds the worktree instead of keeping it with setup.state
-    # failed, and mark_started runs before the first destination is created, so the kept
-    # reservation can be started with no file written. Revisit both with the teardown (#131).
+    # mark_started runs before the first destination is created, so a started reservation can
+    # have no file written: the create then keeps the worktree with setup.state failed and runs
+    # the teardown, which acts on the reserved values only (see Creator._write_setup_env).
     mark_started()
     done: list[str] = []
     for rel, data, mode in planned:
         _create_dest(wt_anchor, rel, data, mode)
         done.append(rel)
     return done
+
+
+# --------------------------------------------------------------------------------------------
+# Checks before a teardown (docs/interface.md, Teardown): values come only from the reservation
+# --------------------------------------------------------------------------------------------
+
+
+def _decode(raw: bytes, label: str) -> str:
+    try:
+        return raw.decode("utf-8")
+    except UnicodeDecodeError:
+        raise SetupError(f"{label}: not valid UTF-8", CAUSE_ENV_FILE) from None
+
+
+def main_holds_reserved(main_checkout: str, values: Sequence[Mapping[str, str]]) -> list[str]:
+    """Names (never values) of the reserved ``values`` (``{name, file, value}``) that the main
+    checkout's env file ``file`` now assigns the same value. A file or a name that does not exist
+    passes; a file that cannot be read safely or parsed is a :class:`SetupError` (the teardown
+    must not run when the main checkout's data may be what a script would reach)."""
+    by_file: dict[str, list[Mapping[str, str]]] = {}
+    for v in values:
+        by_file.setdefault(v["file"], []).append(v)
+    if not by_file:
+        return []
+    try:
+        anchor = fsafe.open_anchor(main_checkout, expected=None)
+    except fsafe.FsafeError as exc:
+        raise SetupError(
+            f"the main checkout cannot be opened to read its env files ({exc.kind})", CAUSE_ENV_FILE
+        ) from None
+    hit: list[str] = []
+    try:
+        for rel in sorted(by_file):
+            label = f"env file {_shown(rel)} of the main checkout"
+            try:
+                raw = read_env_file(anchor, rel)
+            except SetupError as exc:
+                if "does not exist in" in exc.message:
+                    continue
+                raise
+            names = [v["name"] for v in by_file[rel]]
+            found = parse_env(_decode(raw, label), names, label, require_all=False)
+            hit += [
+                v["name"]
+                for v in by_file[rel]
+                if v["name"] in found and found[v["name"]].value == v["value"]
+            ]
+    finally:
+        anchor.close()
+    return sorted(hit)
+
+
+def worktree_matches(wt_anchor: fsafe.Anchor, values: Sequence[Mapping[str, str]]) -> str | None:
+    """None when every env file of the worktree assigns each of its listed names exactly once with
+    the reserved value; otherwise what is wrong (a name or file, never a value). Read no-follow
+    below the worktree's anchor."""
+    by_file: dict[str, list[Mapping[str, str]]] = {}
+    for v in values:
+        by_file.setdefault(v["file"], []).append(v)
+    for rel in sorted(by_file):
+        label = f"env file {_shown(rel)}"
+        try:
+            text = _decode(read_env_file(wt_anchor, rel), label)
+            found = parse_env(text, [v["name"] for v in by_file[rel]], label)
+        except SetupError as exc:
+            return exc.message
+        for v in by_file[rel]:
+            if found[v["name"]].value != v["value"]:
+                return f"{label}: {v['name']} does not have the reserved value"
+    return None
