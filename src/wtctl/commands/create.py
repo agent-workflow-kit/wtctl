@@ -1604,12 +1604,13 @@ class Creator:
         staying ``creating``."""
         shown = unwind.positions(baseline.items)
         total = sum(1 for i in baseline.items if i.detail)
+        notes = unwind.bound_notes(baseline.items)
         return self._unwind_added(
             record,
             rlease,
             what="the repo-config baseline could not be computed in full",
             details={"cause": "baseline_incomplete", "positions": shown, "stage": "baseline"},
-            message=lambda text: unwind.incomplete_message(text, shown, total=total),
+            message=lambda text: unwind.incomplete_message(text, shown, total=total, notes=notes),
             step="the baseline step",
         )
 

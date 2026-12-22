@@ -389,6 +389,7 @@ class Adopter:
                     "the repo-config baseline could not be computed in full; nothing was adopted",
                     shown,
                     total=total,
+                    notes=unwind.bound_notes(baseline.items),
                 ),
                 details={"cause": "baseline_incomplete", "positions": shown},
             )

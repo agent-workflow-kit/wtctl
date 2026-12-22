@@ -353,3 +353,95 @@ def test_create_refuses_an_empty_directory_that_is_a_real_mount_point(tmp_path: 
     assert out["code"] == 20 and out["error"]["reason"] == "path_exists"
     assert "mount point" in out["error"]["message"]
     assert out["records"] == 0 and out["admin"] == [] and out["entries"] == []
+
+
+# --- the hint names the bound that tripped (issue #172) -------------------------------------
+
+
+def _tracked_claude_files(w: CW, count: int, size: int) -> None:
+    d = w.clone / ".claude"
+    d.mkdir()
+    for n in range(count):
+        (d / f"big{n}.bin").write_bytes(b"x" * size)
+    w.g(["add", "."])
+    w.g(["commit", "-q", "-m", "claude files"])
+    w.g(["push", "-q", "origin", "main"])  # create starts from the remote's main
+
+
+def _bounds(monkeypatch: pytest.MonkeyPatch, **over: int) -> None:
+    real = baselinesvc.spec_for
+
+    def spec_for(*a, **k):  # noqa: ANN002, ANN003, ANN202
+        spec = real(*a, **k)
+        for name, value in over.items():
+            setattr(spec, name, value)
+        return spec
+
+    monkeypatch.setattr(baselinesvc, "spec_for", spec_for)
+
+
+def _unwound(w: CW, capsys) -> dict:  # noqa: ANN001
+    e = err(w.create(capsys, "--name", "one"))
+    assert e["details"]["cause"] == "baseline_incomplete"
+    assert e["details"]["unwound"] is True
+    assert w.admin_entries() == []
+    return e
+
+
+def test_the_per_file_bound_is_named_with_its_value_and_path(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _tracked_claude_files(w, 1, 30000)
+    _bounds(monkeypatch, max_file=20000)
+    msg = _unwound(w, capsys)["message"]
+    assert "per-file byte bound" in msg and "20000 bytes" in msg
+    assert ".claude/big0.bin" in msg
+    assert "nested_scan_limit" not in msg
+    assert "no setting" in msg and "untrack" in msg
+    assert "total byte bound" not in msg and "entry bound" not in msg
+
+
+def test_the_total_bound_is_named_with_its_value(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _tracked_claude_files(w, 5, 20000)
+    _bounds(monkeypatch, max_total=60000, max_file=20000)
+    msg = _unwound(w, capsys)["message"]
+    assert "total byte bound" in msg and "60000 bytes" in msg
+    assert "nested_scan_limit" not in msg
+    assert "no setting" in msg and "untrack" in msg
+    assert "per-file" not in msg and "entry bound" not in msg and ".claude/big" in msg
+
+
+def test_the_entry_bound_names_the_setting_that_controls_it(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    _tracked_claude_files(w, 40, 10)
+    _bounds(monkeypatch, limit=30)
+    msg = _unwound(w, capsys)["message"]
+    assert "entry bound" in msg and "30 entries" in msg
+    assert "remove.nested_scan_limit" in msg
+    assert "byte bound" not in msg and "no setting" not in msg and "was exceeded at ." in msg
+
+
+def test_a_non_utf8_file_name_keeps_the_message_encodable(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    d = w.clone / ".claude"
+    d.mkdir()
+    (d.parent / os.fsdecode(b".claude/bad\xff.bin")).write_bytes(b"x" * 30000)
+    w.g(["add", "."])
+    w.g(["commit", "-q", "-m", "claude files"])
+    w.g(["push", "-q", "origin", "main"])
+    _bounds(monkeypatch, max_file=20000)
+    msg = _unwound(w, capsys)["message"]
+    msg.encode("utf-8")
+    assert "per-file byte bound" in msg and "\udcff" not in msg
