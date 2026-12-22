@@ -16,7 +16,7 @@ the worktree was kept and its env files were written, ``variables_changed``). A 
 teardown with no script run.
 
 Seams: the teardown of ``remove`` (the order, ``--skip-teardown``, the current declaration and the
-checks that read it) is TODO(#132); the release after it TODO(#133).
+checks that read it) is :mod:`wtctl.removal_teardown`; the release after it TODO(#133).
 """
 
 from __future__ import annotations

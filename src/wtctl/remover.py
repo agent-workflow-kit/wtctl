@@ -6,6 +6,10 @@ per-clone lease, the branch, the record. Every refusal is the first by the docum
 ``--force`` (a human) overrides only ``held``, the dirty and unpushed checks and a fetch failure,
 and never anything that is new at the step-9 re-check.
 
+A record with a worktree-setup teardown (:mod:`wtctl.removal_teardown`) runs ``pre-remove`` after
+the global hooks and a re-check (steps 8a and 8b) and the in-use check after it (8c);
+``post-remove`` runs after the record is ``removed``.
+
 The record is moved to ``partial`` before the first entry is deleted and to ``removed`` after the
 last, so a crash at any point in between leaves a truthful record that only a human can finish.
 
