@@ -77,6 +77,7 @@ LOG_EVENTS = (
     "cron",
     "fetch",
     "hook",
+    "setup_script",
 )
 LOG_LEVELS = ("info", "warn", "error")
 AUDIT_ACTIONS = (

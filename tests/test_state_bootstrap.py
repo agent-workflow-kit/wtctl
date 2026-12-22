@@ -129,3 +129,13 @@ def test_a_stepless_run_clears_the_steps_of_the_previous_run(st: State) -> None:
         RID, expected="creating", state="ok", steps=[step(["y"])], paths=[], nested=[]
     )
     assert [s["argv"] for s in st.bootstrap_summary(RID)["steps"]] == [["y"]]
+
+
+def test_a_last_run_without_steps_shows_no_steps(st: State) -> None:
+    st.record_bootstrap(
+        RID, expected="creating", state="ok", steps=[step(["make"])], paths=[], nested=[]
+    )
+    st.record_bootstrap(RID, expected="creating", state="ok", steps=[], paths=[], nested=[])
+    # the marker row of the empty run must not show up as a step, nor the earlier run's steps
+    assert st.bootstrap_summary(RID)["steps"] == []
+    assert st.bootstrap_info(RID)["steps"] == []

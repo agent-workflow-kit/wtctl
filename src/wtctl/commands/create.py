@@ -24,6 +24,7 @@ from .. import (
     hooks,
     naming,
     repobaseline,
+    setup_view,
     setupcreate,
     setupenv,
     setupload,
@@ -938,6 +939,9 @@ class Creator:
             clone_path=self.res.clone_path,
             path=self.path,
             warn=self.warnings.append,
+            on_result=setupscripts.log_script_result(
+                self.ctx, self.rid, self.o.repo, self.warnings.append
+            ),
         )
 
     # -- the record (step 12) ----------------------------------------------------------------
@@ -1798,8 +1802,9 @@ class Creator:
             td = self._teardown(current, rlease, None, worktree=current) if current else None
             details: dict[str, Any] = {"stage": "activation"}
             if current is not None:
-                details["record"] = record_object(
-                    current, self.state.bootstrap_summary(record["id"])
+                details["record"] = setup_view.attach(
+                    self.state,
+                    record_object(current, self.state.bootstrap_summary(record["id"])),
                 )
             err = WtctlError(
                 "internal",
@@ -1824,14 +1829,15 @@ class Creator:
                 td = self._teardown(active, rlease, None, worktree=active)
         summary = self.state.bootstrap_summary(active["id"])
         boot = {**summary, "tracked_changes": outcome.tracked_changes if outcome else []}
-        out = record_object(active, summary)
+        base = record_object(active, summary)
+        out = setup_view.attach(self.state, base)  # the output holds the values
         payload = hooks.build_payload(
             "post-create",
             object_type="worktree",
             object_id=active["id"],
             repo=o.repo,
             labels=active["labels"],
-            record=out,
+            record=setup_view.attach(self.state, base, hook=True),  # a hook gets [masked]
             bootstrap=boot,
         )
         env = hooks.hook_env(
@@ -1913,14 +1919,18 @@ class Creator:
             "warnings": list(self.warnings),
             "dry_run": self.dry,
         }
-        return Result(data, human=record["path"], stderr="\n".join([human, *self.warnings]))
+        # the stdout is the path alone; the values and commands go to the summary on stderr
+        shown = setup_view.human_lines(record["setup"]) if "setup" in record else []
+        return Result(data, human=record["path"], stderr="\n".join([human, *shown, *self.warnings]))
 
     def _result_reused(self, record: Record) -> Result:
         # schemas/cli/create.json: a reused result reports dry_run false, since the answer is
         # the same with or without --dry-run (nothing is changed either way).
         self.dry = False
         return self._result(
-            record_object(record, self.state.bootstrap_summary(record["id"])),
+            setup_view.attach(
+                self.state, record_object(record, self.state.bootstrap_summary(record["id"]))
+            ),
             None, None, reused=True,
             human=f"reused {record['name']} (a retry)",
         )  # fmt: skip
@@ -1937,8 +1947,18 @@ class Creator:
             "created": now,
             "updated": now,
         }
+        obj = record_object(rec)
+        if self.setup is not None:  # nothing is drawn: the variables with value null
+            obj["setup"] = setup_view.dry_member(
+                [v.model_dump() for v in self.setup.declaration.variables or []],
+                {
+                    event: {"run": list(sc.run), "timeout": sc.timeout}
+                    for event, sc in self.setup.declaration.scripts_by_event().items()
+                },
+                scripts=not self.o.no_bootstrap,
+            )
         return self._result(
-            record_object(rec), plan.action, {**EMPTY_BOOTSTRAP, "tracked_changes": []},
+            obj, plan.action, {**EMPTY_BOOTSTRAP, "tracked_changes": []},
             reused=False, human=f"would create {fields['name']} ({plan.action})",
         )  # fmt: skip
 

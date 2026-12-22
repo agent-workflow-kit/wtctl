@@ -43,6 +43,7 @@ from .setupscripts import (
     CopyStore,
     ScriptRefused,
     ScriptResult,
+    log_script_result,
     mask_list,
     private_script_dir,
     read_worktree_script,
@@ -387,6 +388,7 @@ class Teardown:
             "term_grace": term_grace,
             "on_tick": on_tick,
             "warn": self.warn,
+            "on_result": log_script_result(self.ctx, self.rid, self.record["repo"], self.warn),
         }
         rel = relative_script(run[0])
         try:

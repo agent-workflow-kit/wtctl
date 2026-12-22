@@ -7,6 +7,7 @@ from typing import Any
 from ..context import Context, Result
 from ..output import escape_control
 from ..record_view import record_object
+from ..setup_view import human_lines
 
 
 def _scalar(value: Any) -> str:
@@ -33,6 +34,8 @@ def render_human(obj: dict[str, Any]) -> str:
                 lines.append(f"  step {i}: {_scalar(argv)} exit={code}")
                 if step["exit"] != 0 and step["output_tail"]:
                     lines.append(f"    output: {_scalar(step['output_tail'])}")
+        elif key == "setup":
+            lines += human_lines(value)
         elif value is None:
             continue
         elif isinstance(value, list):
