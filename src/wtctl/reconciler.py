@@ -55,13 +55,37 @@ def _epoch(ts: str | None) -> float | None:
         return None
 
 
+def _mask_strings(node: Any, values: list[str]) -> Any:
+    """``node`` with every occurrence of each value inside its strings replaced by ``[masked]``
+    (a copy). ``values`` is ordered longest first, so a value that contains another is masked
+    whole."""
+    if isinstance(node, str):
+        for v in values:
+            node = node.replace(v, "[masked]")
+        return node
+    if isinstance(node, list):
+        return [_mask_strings(x, values) for x in node]
+    if isinstance(node, dict):
+        return {k: _mask_strings(x, values) for k, x in node.items()}
+    return node
+
+
 def _masked(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
-    """The reports for a hook payload: every reserved value is ``[masked]`` (the ``--json`` output
-    keeps them). A copy; ``reports`` is not changed."""
+    """The reports for a hook payload: every reserved value is ``[masked]``, also where a held
+    command embeds it (the ``--json`` output keeps them). A copy; ``reports`` is not changed."""
     out = []
     for r in reports:
         if r.get("kind") == "reservation_held":
-            r = {**r, "values": [{**v, "value": "[masked]"} for v in r.get("values", [])]}
+            held = sorted(
+                {str(v["value"]) for v in r.get("values", []) if v.get("value") not in (None, "")},
+                key=len,
+                reverse=True,
+            )
+            r = {
+                **r,
+                "values": [{**v, "value": "[masked]"} for v in r.get("values", [])],
+                "commands": _mask_strings(r.get("commands", {}), held),
+            }
         out.append(r)
     return out
 

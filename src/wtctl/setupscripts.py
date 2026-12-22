@@ -36,6 +36,7 @@ from typing import Any
 
 from . import fsafe, gateway
 from .bootstrapper import Worktree, _mask, mask_values, step_env
+from .errors import WtctlError
 from .gitsetup import tmp_root
 from .setupdecl import EVENTS, script_path
 from .state import _check_id, _prepare_dir, state_path
@@ -513,23 +514,26 @@ def script_logger(
 ) -> Callable[[str, ScriptResult], None]:
     """An ``on_result`` callback that appends one ``setup_script`` log event per script run:
     the event name, exit, duration in ms and the log path. Never the output, the command or a
-    value. A failed write only warns."""
+    value. A failed write, or a record the journal refuses, only warns."""
 
     def log(record_id: str, result: ScriptResult) -> None:
-        text = journal.log_best_effort(
-            "setup_script",
-            actor=actor,
-            level="info" if result.ok else "warn",
-            id=record_id,
-            repo=repo,
-            decision_ids=decision_ids,
-            details={
-                "event": result.event,
-                "exit": result.exit,
-                "duration_ms": result.duration_ms,
-                "log": result.log,
-            },
-        )
+        try:
+            text = journal.log_best_effort(
+                "setup_script",
+                actor=actor,
+                level="info" if result.ok else "warn",
+                id=record_id,
+                repo=repo,
+                decision_ids=decision_ids,
+                details={
+                    "event": result.event,
+                    "exit": result.exit,
+                    "duration_ms": result.duration_ms,
+                    "log": result.log,
+                },
+            )
+        except WtctlError as exc:  # a log record the journal refuses: never raise into the run
+            text = f"could not log the setup_script event: {exc.message}"
         if text:
             warn(text)
 

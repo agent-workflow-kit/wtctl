@@ -372,6 +372,35 @@ def test_a_failed_audit_write_still_cleans_logs_the_release_and_a_repeat_exits_1
     assert release(w, capsys, rec["id"]).code == 10
 
 
+def test_the_post_reconcile_hook_payload_masks_values_embedded_in_held_commands(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    import sqlite3
+
+    rec, _ = made(w, capsys, tmp_path)
+    vals = reserved_values(w)
+    assert vals
+    tombstone(w, rec["id"], "gone")  # held
+    cmds = {"post-remove": {"run": ["sh", "-c", f"echo {vals[0]} done"]}}
+    conn = sqlite3.connect(w.db)
+    conn.execute("UPDATE setup_reservations SET commands = ?", (json.dumps(cmds),))
+    conn.commit()
+    conn.close()
+    other = w.create(capsys, "--name", "two")
+    assert other.code == 0, other.out
+    shutil.rmtree(other.json()["record"]["path"])  # something for reconcile to change
+    out = tmp_path / "hook.json"
+    w.top["hooks"] = {"post-reconcile": [{"cmd": f"cat > {out}"}]}
+    r = w.cli(capsys, "reconcile")
+    assert r.code == 0, r.out
+    held_reports = [x for x in r.json()["reports"] if x["kind"] == "reservation_held"]
+    assert vals[0] in json.dumps(held_reports[0]["commands"])  # the output keeps it
+    payload = out.read_text()
+    sent = [x for x in json.loads(payload)["reports"] if x["kind"] == "reservation_held"]
+    assert "[masked]" in json.dumps(sent[0]["commands"])
+    assert all(v not in payload for v in vals)
+
+
 def with_create_scripts() -> dict[str, Any]:
     return teardown_decl(**{"pre-create": script(DOWN), "post-create": script(DOWN)})
 
@@ -414,6 +443,25 @@ def test_a_failing_script_logs_a_warn_setup_script_event(
     assert e["details"]["event"] == "pre-create"
     assert e["level"] == "warn" and e["details"]["exit"] == 5
     validate("wtctl/log.json", e)
+
+
+def test_a_journal_error_that_is_not_io_never_raises_into_the_script_run(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl.errors import WtctlError
+
+    real = audit.Journal.log
+
+    def boom(self: audit.Journal, event: str, **kw: Any) -> Any:
+        if event == "setup_script":
+            raise WtctlError("internal", "bad log record")
+        return real(self, event, **kw)
+
+    monkeypatch.setattr(audit.Journal, "log", boom)
+    push_scripts(w, with_create_scripts(), {DOWN: "#!/bin/sh\nexit 0\n"})
+    r = w.create(capsys, "--name", "one")
+    assert r.code == 0, r.out
+    assert any("bad log record" in x for x in r.json()["warnings"])
 
 
 def test_a_release_failure_in_a_removal_without_teardown_keeps_the_values_and_warns(
