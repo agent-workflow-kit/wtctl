@@ -19,6 +19,7 @@ import statistics
 import subprocess
 import sys
 import time
+from collections.abc import Callable
 from pathlib import Path
 from typing import Any
 
@@ -58,7 +59,15 @@ def _knob(name: str, default: int, minimum: int) -> int:
 class Small:
     """One small repository (``files`` tracked files, one commit) in remote or local mode."""
 
-    def __init__(self, base: Path, *, local: bool, setup: bool, files: int) -> None:
+    def __init__(
+        self,
+        base: Path,
+        *,
+        local: bool,
+        setup: bool,
+        files: int,
+        populate: Callable[[Path], None] | None = None,
+    ) -> None:
         self.base = base
         self.repo_id = LOCAL_REPO if local else REPO
         self.home = base / "home"
@@ -80,11 +89,13 @@ class Small:
         }
         self.home.mkdir(parents=True)
         self.git(base, "init", "-q", "-b", "main", str(self.clone))
-        for i in range(files):
+        if populate is not None:
+            populate(self.clone)
+        for i in range(0 if populate else files):
             f = self.clone / f"d{i % 25}" / f"f{i}.txt"
             f.parent.mkdir(exist_ok=True)
             f.write_text(f"file {i}\n")
-        (self.clone / ".gitignore").write_text(".env.local\n")
+        (self.clone / ".gitignore").write_text(".env.local\ndist/\nnested/\n")
         if setup:
             (self.clone / ".worktree").write_text(json.dumps(DECL))
             for name in ("up.sh", "down.sh"):
@@ -127,6 +138,14 @@ class Small:
         )
 
     def run(self, *argv: str) -> tuple[float, list[tuple[float, str]], dict[str, Any]]:
+        wall, code, out, err = self.run_raw(*argv)
+        assert code == 0, (argv, out, err)
+        calls = parse_git_log(self.gitlog.read_text(errors="replace"))
+        assert calls, "git wrapper log is empty"
+        return wall, calls, json.loads(out)
+
+    def run_raw(self, *argv: str) -> tuple[float, int, str, str]:
+        """One CLI call without asserting on the exit code: (wall, code, stdout, stderr)."""
         self.gitlog.write_text("")
         cmd = [sys.executable, "-m", "wtctl", "--config", str(self.cfg), "--json"]
         start = time.monotonic()
@@ -139,11 +158,7 @@ class Small:
             timeout=300,
             check=False,
         )
-        wall = time.monotonic() - start
-        assert r.returncode == 0, (argv, r.stdout, r.stderr)
-        calls = parse_git_log(self.gitlog.read_text(errors="replace"))
-        assert calls, "git wrapper log is empty"
-        return wall, calls, json.loads(r.stdout)
+        return time.monotonic() - start, r.returncode, r.stdout, r.stderr
 
 
 def _cases() -> list[tuple[str, bool, bool]]:
