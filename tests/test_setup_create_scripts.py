@@ -298,6 +298,26 @@ def test_a_failing_pre_create_unwinds_and_reports_the_script(
     assert list((state_dir(w) / "tmp").glob("s-*")) == []
 
 
+def test_a_pre_create_stopped_by_a_lost_record_lease_is_not_unwound(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl import bootstrapper
+
+    def ticker(lease: Any) -> Any:
+        def tick() -> bool:
+            lease.lost = True
+            return True
+
+        return tick
+
+    monkeypatch.setattr(bootstrapper, "lease_ticker", ticker)
+    push_scripts(w, decl(**{"pre-create": script(PRE)}), {PRE: "#!/bin/sh\nexec sleep 30\n"})
+    r = w.create(capsys, "--name", "lost")
+    assert r.code != 0 and r.json()["error"]["code"] == "busy", r.out
+    assert "details" not in r.json()["error"] or "unwound" not in r.json()["error"]["details"]
+    assert w.count("records") == 1  # the creating record stays: the lease is no longer ours
+
+
 def test_a_hung_pre_create_times_out_and_leaves_nothing(
     w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
 ) -> None:

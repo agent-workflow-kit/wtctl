@@ -1047,6 +1047,11 @@ class Creator:
             raise
         if result is None or result.ok:
             return
+        if rlease.lost:  # teardown only while the record's lease is held
+            raise WtctlError(
+                "busy",
+                f"the lease on {record['id']} was lost during pre-create; nothing unwound",
+            )
         raise self._script_failed(
             result, "pre-create", self._unwind(record, plan, None, {}), unwound=True
         )

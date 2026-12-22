@@ -461,6 +461,21 @@ def test_pre_create_and_post_remove_scripts_must_be_regular_blobs_of_the_commit(
         assert exc.value.cause == "setup_declaration"
 
 
+def test_an_oversized_pre_remove_script_is_not_copied_and_not_refused(w: World) -> None:
+    d = {
+        "version": 1,
+        "scripts": {
+            "pre-create": {"run": ["bin/pre.sh"]},
+            "pre-remove": {"run": ["bin/big.sh"]},
+        },
+    }
+    ok = w.commit(
+        {".worktree": json.dumps(d), "bin/pre.sh": "#!/bin/sh\n", "bin/big.sh": "x" * (1 << 20 | 1)}
+    )
+    loaded = w.load(ok)
+    assert sorted(loaded.script_files) == ["pre-create"]
+
+
 def test_absolute_and_bare_script_commands_need_no_blob(w: World) -> None:
     d = {
         "version": 1,

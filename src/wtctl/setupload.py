@@ -241,9 +241,14 @@ def read_script_files(tree: CommitTree, decl: SetupDeclaration) -> dict[str, Scr
         rel = script_path(script.run[0]) if script is not None else None
         entry = tree.lookup(rel) if rel else None
         if rel and entry is not None and entry.kind == "blob" and entry.mode in _REGULAR:
-            data = tree.blob(
-                entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION
-            )
+            try:
+                data = tree.blob(
+                    entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION
+                )
+            except SetupError as exc:
+                if exc.cause == CAUSE_UNREADABLE:
+                    raise
+                continue  # too large: read leniently, no copy (the worktree's own file runs)
             found[event] = ScriptFile(rel, entry.sha, data)
     return found
 

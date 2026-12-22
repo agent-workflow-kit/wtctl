@@ -342,7 +342,7 @@ A `run[0]` without a `/` is looked up on `PATH` and an absolute one is used as i
 - The **private directory** is a fresh, empty, wtctl-owned directory under `<state dir>/tmp/`, deleted afterwards. To run there, the one script file is written into it at the same relative path, with its executable bit, and run from there.
 - For `pre-create` it is the blob at that path in the commit the worktree is created from.
 - For `pre-remove` and `post-remove` wtctl keeps a **saved copy** under `<state dir>/setup-scripts/<id>/` beside the reservation: taken from the commit at create, and replaced from the worktree (read no-follow) before each teardown that uses the current declaration, so before the worktree is deleted. It serves partial records and every run without a usable worktree, and is deleted with the reservation.
-- Such a file must be a regular file of at most 1 MiB, not a symlink. For `pre-create` and `post-remove` anything else is `setup_declaration` at create and `declaration_invalid` at teardown.
+- Such a file must be a regular file of at most 1 MiB, not a symlink. For `pre-create` and `post-remove` anything else is `setup_declaration` at create and `declaration_invalid` at teardown. Only the executable `run[0]` is checked (and, for `post-create`, looked at in the worktree just before the run, so a change in between is the accident model's residual risk): a file named by an argument, such as `bash scripts/x.sh`, is not checked, copied or saved.
 
 A script run from the private directory **must be self-contained**: nothing else of the tree is beside it, and a relative argument or a sibling file it sources is not there.
 
@@ -378,6 +378,7 @@ A script run from the private directory **must be self-contained**: nothing else
 | writing the env files | the worktree; an `active` record with `setup.state: failed` (implemented so far: the create unwinds the worktree and the record, and a reservation that was marked started is kept; see the note below) | `create_failed`, `details.cause: setup_failed` |
 | a bootstrap step (`post-create` is skipped) | the worktree; an `active` record with `bootstrap.state: failed` and `setup.state: failed` | `bootstrap_failed` |
 | `post-create` | the worktree; an `active` record with `setup.state: failed` | `create_failed`, `details.cause: setup_failed` |
+| saving the script copies (disk full, a script file refused) | nothing: the create unwinds as for `pre-create`, with no `details.script` | `create_failed`, `details.cause: setup_failed`, `details.stage: pre-create`, `details.unwound: true` |
 | the baseline | as step 15: unwound (`pre-remove` before the unwind, `post-remove` after), or `partial` | `create_failed`, `details.cause: baseline_incomplete` |
 | activation | the worktree and a `creating` record with `setup.state: failed`, for [Reconcile](#reconcile), which keeps that state | `internal`, as in step 16 |
 

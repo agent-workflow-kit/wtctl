@@ -152,7 +152,7 @@ def script_env(
     # the PATH rule; the caller's own pass_env values come from ``caller`` untouched by stripping
     env = step_env(config, base, settings, record_id=record_id, path=path, repo=repo)
     for name in settings.bootstrap.pass_env:
-        if name in caller and not name.startswith("GIT_"):
+        if name in caller:
             env.setdefault(name, caller[name])
     if "PATH" not in env:
         env["PATH"] = SAFE_PATH
@@ -291,7 +291,8 @@ class CopyStore:
         return self.root / record_id / event
 
     def save(self, record_id: str, event: str, rel: str, data: bytes) -> None:
-        """Replace the copy of ``event`` with ``data`` at ``rel`` (a failure leaves the old one)."""
+        """Replace the copy of ``event`` with ``data`` at ``rel`` (a failure leaves the old one: the
+        old copy is moved aside, not deleted, until the new one is in place)."""
         if len(data) > MAX_SCRIPT_BYTES:
             raise ScriptRefused(f"the script is larger than {MAX_SCRIPT_BYTES} bytes")
         _safe_rel(rel)
@@ -303,8 +304,21 @@ class CopyStore:
         try:
             fresh.mkdir(mode=0o700)
             _write_below(str(fresh), rel, data, 0o700)
-            shutil.rmtree(target, ignore_errors=True)
-            os.rename(fresh, target)
+            old = self.root / record_id / f".{event}.old"
+            shutil.rmtree(old, ignore_errors=True)
+            had_old = False
+            try:
+                os.rename(target, old)
+                had_old = True
+            except FileNotFoundError:
+                pass
+            try:
+                os.rename(fresh, target)
+            except BaseException:
+                if had_old:
+                    os.rename(old, target)  # the old copy comes back
+                raise
+            shutil.rmtree(old, ignore_errors=True)
         except BaseException:
             shutil.rmtree(fresh, ignore_errors=True)
             raise
@@ -313,6 +327,10 @@ class CopyStore:
         """The saved copy, or None when there is none. Read no-follow, at most 1 MiB."""
         parts = _safe_rel(rel)
         base = self._dir(record_id, event)
+        old = base.with_name(f".{event}.old")
+        if not os.path.lexists(base) and os.path.isdir(old) and not os.path.islink(old):
+            with contextlib.suppress(OSError):  # a replacement died between its two renames
+                os.rename(old, base)
         flags = os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC
         try:
             fd = os.open(base, flags)
@@ -419,6 +437,9 @@ def run_event(
     if not argv:
         raise ValueError("a script needs a command")
     stopped = False
+    # Keep a little more than the log holds, so that a secret straddling the cut is masked whole
+    # before the last LOG_BYTES are taken.
+    overlap = max((len(m.encode("utf-8", "replace")) for m in mask if m), default=1) - 1
 
     def tick() -> bool:
         nonlocal stopped
@@ -431,15 +452,16 @@ def run_event(
         env=env,
         cwd=cwd,
         timeout=float(timeout),
-        max_stdout=LOG_BYTES,
+        max_stdout=LOG_BYTES + overlap,
         tail=True,
         term_grace=term_grace,
+        term_on_stop=True,
         merge_stderr=True,
         on_tick=tick,
         on_start=on_start,
     )
     raw = res.stdout if res.start_error is None else res.start_error.encode("utf-8", "replace")
-    masked = _mask(raw, list(mask))
+    masked = _mask(raw, list(mask))[-LOG_BYTES:]
     if res.output_incomplete and warn is not None:
         warn(
             f"{event}: a process it left behind kept its output open; the output may be incomplete"

@@ -20,7 +20,7 @@ from jsonschema import Draft202012Validator
 
 from tests.schemacheck import _registry
 from tests.test_step_runner import alive, reap_pid_file, wait_gone
-from wtctl import fsafe, setupscripts
+from wtctl import fsafe, gateway, setupscripts
 from wtctl.bootstrapper import Worktree
 from wtctl.gitsetup import tmp_root
 from wtctl.setupscripts import (
@@ -97,9 +97,12 @@ def test_pass_env_and_bootstrap_env_keep_a_stripped_name_the_user_listed() -> No
     assert env["DATABASE_URL"] == "caller" and env["GH_TOKEN"] == "t" and env["OTHER"] == "cfg"
 
 
-def test_a_git_variable_is_not_given_back_by_pass_env() -> None:
-    env = env_of({"GIT_DIR": "/x", "PATH": "/usr/bin"}, settings=settings(pass_env=("GIT_DIR",)))
-    assert "GIT_DIR" not in env
+def test_pass_env_keeps_a_git_variable_the_user_listed_and_drops_the_others() -> None:
+    env = env_of(
+        {"GIT_DIR": "/x", "GIT_SSH_COMMAND": "evil", "PATH": "/usr/bin"},
+        settings=settings(pass_env=("GIT_SSH_COMMAND",)),
+    )
+    assert env["GIT_SSH_COMMAND"] == "evil" and "GIT_DIR" not in env
 
 
 def test_wtctl_variables_win_over_the_caller_and_reserved_values_win_over_everything() -> None:
@@ -285,6 +288,19 @@ def test_a_secret_that_straddles_the_end_of_the_log_is_not_half_shown(tmp_path: 
     assert secret not in text and "S3CR3T" not in text.replace("***", "")[-40:]
 
 
+def test_a_secret_straddling_the_64_kib_cut_is_masked_whole(tmp_path: Path) -> None:
+    secret = "S3CR3T-VALUE-XYZ"
+    # 8 bytes of the secret fall before the cut of the last 64 KiB: it straddles it
+    r = run(
+        f"import sys; sys.stdout.write('z' * 1000 + {secret!r} + 'y' * (64 * 1024 - 8))",
+        tmp_path,
+        mask=[secret],
+    )
+    log = Path(r.log or "").read_bytes()
+    assert len(log) == 64 * 1024 and b"S3CR3T" not in log and b"-XYZ" not in log
+    assert b"***" in log[:100]  # the whole secret was masked before the cut was taken
+
+
 def test_terminal_escapes_and_invalid_utf8_in_output_are_data_not_a_crash(tmp_path: Path) -> None:
     r = run(
         r"import sys; sys.stdout.buffer.write(b'\x1b[2J\x1b]0;pwn\x07\xff\xfe end')",
@@ -294,6 +310,63 @@ def test_terminal_escapes_and_invalid_utf8_in_output_are_data_not_a_crash(tmp_pa
     json.dumps(r.as_dict(), ensure_ascii=True)  # the JSON encoder escapes ESC and friends
     assert "\x1b" not in json.dumps(r.as_dict())
     valid_result(r.as_dict())
+
+
+TRAP = (
+    "import signal, sys, time\n"
+    "def h(*_):\n"
+    "    open({marker!r}, 'w').write('term'); sys.exit(0)\n"
+    "signal.signal(signal.SIGTERM, h)\n"
+    "print('ready', flush=True)\n"
+    "time.sleep(60)\n"
+)
+
+
+def test_a_lost_lease_gives_the_script_sigterm_before_sigkill(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    r = run(TRAP.format(marker=str(marker)), tmp_path, on_tick=lambda: True, term_grace=5)
+    assert r.stopped and marker.read_text() == "term"
+    assert r.duration_ms < 4000  # it left on SIGTERM, not at the end of the grace
+
+
+def test_an_interrupt_gives_the_script_sigterm_before_sigkill(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    seen: list[int] = []
+    calls = {"n": 0}
+
+    def tick() -> bool:
+        calls["n"] += 1
+        raise KeyboardInterrupt
+
+    with pytest.raises(KeyboardInterrupt):
+        run(
+            TRAP.format(marker=str(marker)),
+            tmp_path,
+            on_tick=tick,
+            on_start=seen.append,
+            term_grace=5,
+        )
+    assert marker.read_text() == "term" and not alive(seen[0])
+
+
+def test_a_script_that_ignores_sigterm_is_killed_at_the_end_of_the_grace_after_a_stop(
+    tmp_path: Path,
+) -> None:
+    code = "import signal, time; signal.signal(signal.SIGTERM, signal.SIG_IGN); time.sleep(60)"
+    r = run(code, tmp_path, on_tick=lambda: True, term_grace=0.5)
+    assert r.stopped and r.duration_ms < 10000
+
+
+def test_a_bootstrap_style_run_step_still_kills_at_once_on_a_stop(tmp_path: Path) -> None:
+    marker = tmp_path / "marker"
+    res = gateway.run_step(
+        [PY, "-c", TRAP.format(marker=str(marker))],
+        env={"PATH": os.environ["PATH"]},
+        on_tick=lambda: True,
+        term_grace=5,
+        timeout=30,
+    )
+    assert not marker.exists() and res.signal == signal.SIGKILL
 
 
 def test_the_tick_can_stop_a_script_and_that_is_a_failure(tmp_path: Path) -> None:
@@ -493,3 +566,36 @@ def test_a_record_id_that_is_not_an_id_never_names_a_directory(
         store.save(record_id, "post-remove", "d.sh", b"x")
     with pytest.raises(Exception):  # noqa: B017
         store.remove(record_id)
+
+
+def test_a_replacement_whose_second_rename_fails_keeps_the_old_copy(
+    store: CopyStore, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    store.save(RID, "pre-remove", "d.sh", b"old")
+    real = os.rename
+    calls = {"n": 0}
+
+    def flaky(src: Any, dst: Any) -> None:
+        calls["n"] += 1
+        if calls["n"] == 2:  # the fresh copy into place
+            raise OSError("boom")
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", flaky)
+    with pytest.raises(OSError):
+        store.save(RID, "pre-remove", "d.sh", b"new")
+    monkeypatch.setattr(os, "rename", real)
+    assert store.load(RID, "pre-remove", "d.sh") == b"old"
+    assert sorted(p.name for p in (store.root / RID).iterdir()) == ["pre-remove"]
+
+
+def test_a_copy_left_aside_by_a_crashed_replacement_is_still_loaded_and_replaced(
+    store: CopyStore,
+) -> None:
+    store.save(RID, "pre-remove", "d.sh", b"old")
+    base = store.root / RID
+    os.rename(base / "pre-remove", base / ".pre-remove.old")  # died between the two renames
+    assert store.load(RID, "pre-remove", "d.sh") == b"old"
+    store.save(RID, "pre-remove", "d.sh", b"new")
+    assert store.load(RID, "pre-remove", "d.sh") == b"new"
+    assert sorted(p.name for p in base.iterdir()) == ["pre-remove"]
