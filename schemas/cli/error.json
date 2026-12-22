@@ -128,6 +128,10 @@
               ],
               "description": "Worktree setup: the step of create that failed."
             },
+            "script": {
+              "$ref": "../defs.json#/$defs/setup_result",
+              "description": "Worktree setup: the result of the setup script that failed (setup_failed at stage pre-create or post-create); its output_tail is untrusted and its log is the path of the full log."
+            },
             "teardown": {
               "type": "object",
               "additionalProperties": false,

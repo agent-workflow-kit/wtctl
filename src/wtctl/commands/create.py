@@ -24,8 +24,10 @@ from .. import (
     hooks,
     naming,
     repobaseline,
+    setupcreate,
     setupenv,
     setupload,
+    setupscripts,
     setupvalues,
     unwind,
     worktrees,
@@ -319,6 +321,8 @@ class Creator:
                 "refused", f"{self.path} was taken meanwhile ({exc.column})", reason="path_exists"
             ) from None
         try:
+            self._save_script_copies(record, plan)  # with the reservation (step 12)
+            self._pre_create_script(record, plan, rlease, lease)  # step 12a
             self._add(plan, record, lease)
         except BaseException:
             rlease.release()
@@ -847,7 +851,13 @@ class Creator:
             decision_ids=list(self.ctx.decision_ids),
         )
         env = hooks.hook_env(
-            self.config, os.environ, hook="pre-create", object_id=self.rid, object_type="worktree"
+            self.config,
+            os.environ,
+            hook="pre-create",
+            object_id=self.rid,
+            object_type="worktree",
+            path=self.path,
+            repo=o.repo,
         )
         # TODO(#5): log the hook runs (also those carried by a veto: err.hook_runs).
         out = hooks.run_pre_hooks(
@@ -873,6 +883,7 @@ class Creator:
         warns that the declaration was not checked)."""
         self.setup: setupload.LoadedSetup | None = None
         self.main_env: setupenv.MainEnv | None = None
+        self.scripts: setupcreate.CreateScripts | None = None
         settings = self.settings
         if not settings.setup_opted_in or plan.start is None:
             return
@@ -903,7 +914,19 @@ class Creator:
             raise setupload.create_failed(exc) from None
         for file, variable in setupenv.embedded(self.setup.declaration, self.main_env):
             self.warnings.append(setupenv.embedded_message(file, variable))
-        # the env files are written in step 13a (_write_setup_env); TODO(#130): scripts
+        # the env files are written in step 13a (_write_setup_env), the scripts run in steps 12a
+        # and 14 (self.scripts)
+        self.scripts = setupcreate.CreateScripts(
+            config=self.config,
+            settings=settings,
+            state=self.state,
+            setup=self.setup,
+            main_env=self.main_env,
+            repo=self.o.repo,
+            clone_path=self.res.clone_path,
+            path=self.path,
+            warn=self.warnings.append,
+        )
 
     # -- the record (step 12) ----------------------------------------------------------------
 
@@ -932,7 +955,7 @@ class Creator:
                 event: {"run": list(s.run), "timeout": s.timeout}
                 for event, s in decl.scripts_by_event().items()
             },
-            main_names=[v.name for v in decl.variables or []],
+            main_names=setupenv.assigned_names(self.main_env.texts.values()),
             scripts=not self.o.no_bootstrap,
             draw=draw,
         )
@@ -960,6 +983,108 @@ class Creator:
             "remote": self.settings.remote,
         }
         return fields
+
+    # -- the scripts of create (steps 12, 12a) ------------------------------------------------
+
+    def _script_tick(self, rlease: Lease, clone_lease_: Lease | None) -> Callable[[], bool]:
+        """The ``on_tick`` of a script run: renew the record's lease (and the per-clone lease while
+        ``pre-create`` holds it) and stop the script once either is lost."""
+        beat = bootstrapper.lease_ticker(rlease)
+
+        def tick() -> bool:
+            lost = beat()
+            if clone_lease_ is not None:
+                try:
+                    clone_lease_.renew()
+                except Exception:  # noqa: BLE001 - a lost lease shows in ``lost``
+                    pass
+                lost = lost or clone_lease_.lost
+            return lost
+
+        return tick
+
+    def _drop_script_copies(self, record_id: str) -> None:
+        """After a delete that may have released the reservation: its saved script copies go too."""
+        if self.scripts is not None:
+            try:
+                self.scripts.drop_copies(record_id)
+            except Exception:  # noqa: BLE001 - leftovers are harmless and removed with the record
+                pass
+
+    def _save_script_copies(self, record: Record, plan: Plan) -> None:
+        """Step 12: the commit's script files are saved beside the reservation. A failure (nothing
+        is on disk but the record) unwinds the record; the reservation is released with it, as
+        setup never started."""
+        if self.scripts is None:
+            return
+        try:
+            self.scripts.save_copies(record["id"])
+        except (setupscripts.ScriptRefused, OSError) as exc:
+            why = getattr(exc, "message", None) or getattr(exc, "strerror", None) or str(exc)
+            notes = self._unwind(record, plan, None, {})
+            err = WtctlError(
+                "create_failed",
+                f"the setup scripts could not be saved ({why}); nothing was created",
+                details={"cause": "setup_failed", "stage": "pre-create", "unwound": True},
+            )
+            self._annotate(err, notes)
+            raise err from None
+
+    def _pre_create_script(
+        self, record: Record, plan: Plan, rlease: Lease, clone_lease_: Lease
+    ) -> None:
+        """Step 12a: ``pre-create`` runs under the per-clone lease and the record's. Nothing is on
+        disk yet, so a failure (or an interrupt) unwinds the record; setup is marked started, so
+        the reservation is kept. TODO(#131): the teardown of what the script may have made, and
+        releasing the reservation when it succeeds."""
+        if self.scripts is None:
+            return
+        try:
+            result = self.scripts.pre_create(record, self._script_tick(rlease, clone_lease_))
+        except BaseException:
+            if not rlease.lost:
+                self._unwind(record, plan, None, {})
+            raise
+        if result is None or result.ok:
+            return
+        raise self._script_failed(
+            result, "pre-create", self._unwind(record, plan, None, {}), unwound=True
+        )
+
+    def _script_failed(
+        self,
+        result: setupscripts.ScriptResult,
+        stage: str,
+        notes: list[str],
+        *,
+        unwound: bool,
+        record: dict[str, Any] | None = None,
+    ) -> WtctlError:
+        """``create_failed`` (``setup_failed``) for a script that failed. Its output is untrusted
+        and travels only in ``details.script``."""
+        where = f"; log: {result.log}" if result.log else ""
+        what = (
+            "nothing was created"
+            if unwound
+            else f"the worktree {self.path} was kept"  # TODO(#131): setup.state failed
+        )
+        details: dict[str, Any] = {
+            "cause": "setup_failed",
+            "stage": stage,
+            "script": result.as_dict(),
+        }
+        if unwound:
+            details["unwound"] = True
+        else:
+            # TODO(#131): the teardown of a failed create runs here; until then none ran
+            details.update({"record": record, "teardown": {"state": "none", "results": []}})
+        err = WtctlError(
+            "create_failed",
+            f"the {result.event} script failed ({result.reason()}); {what}{where}",
+            details=details,
+        )
+        self._annotate(err, notes)
+        return err
 
     # -- adding the worktree (step 13) -------------------------------------------------------
 
@@ -1222,6 +1347,7 @@ class Creator:
             self.state.delete_record(
                 record["id"], expected="creating", release_unstarted=bool(self.setup)
             )
+            self._drop_script_copies(record["id"])
         except Exception as exc:  # noqa: BLE001
             notes.append(f"record {record['id']} was left `creating` ({exc})")
         return notes
@@ -1257,6 +1383,7 @@ class Creator:
                 warn=self.warnings.append,
                 on_tick=bootstrapper.lease_ticker(rlease),
                 setup_values=(self.state.reservation(record["id"]) or {}).get("values", []),
+                after_steps=self._post_create_script(record, rlease),
             )
             if rlease.lost:
                 raise WtctlError(
@@ -1279,6 +1406,21 @@ class Creator:
                 raise
             raise kept from exc
         return outcome
+
+    def _post_create_script(
+        self, record: Record, rlease: Lease
+    ) -> Callable[[bootstrapper.Worktree], setupscripts.ScriptResult | None] | None:
+        """The ``post-create`` script as a bootstrap callback (step 14: after the steps, skipped
+        when one failed, inside the snapshots so its ignored output counts as bootstrap-created),
+        or None when nothing is declared for this record."""
+        scripts = self.scripts
+        if scripts is None or not scripts.will_run(record["id"], "post-create"):
+            return None
+        tick = self._script_tick(rlease, None)
+        return lambda wt: scripts.post_create(record, wt, tick)
+
+    def _will_run_post_create(self, record: Record) -> bool:
+        return self.scripts is not None and self.scripts.will_run(record["id"], "post-create")
 
     def _baseline(self, record: Record, plan: Plan, rlease: Lease) -> repobaseline.Baseline:
         """Create order step 15: the repo-config baseline, after bootstrap. One that could not be
@@ -1414,6 +1556,7 @@ class Creator:
                     record["id"], expected="creating", release_unstarted=bool(self.setup)
                 ):
                     notes.append(f"record {record['id']} was not `creating` any more")
+                self._drop_script_copies(record["id"])
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"record {record['id']} was left `creating` ({exc})")
             msg = message(f"{what}; the worktree and what this create made were removed")
@@ -1453,13 +1596,12 @@ class Creator:
         )
         self._check_setup_start(record, plan, rlease)
         self._write_setup_env(record, rlease)
-        # TODO(#130): scripts (pre-create before the worktree is added, post-create after bootstrap)
         # TODO(#131): teardown on a setup failure, and the record's setup state. Also: a failed
         # env write unwinds the worktree (documented deviation) instead of keeping it with
         # setup.state failed, and the started reservation it keeps can have no file written
         # (mark_started runs before the first destination is created).
         outcome: bootstrapper.Outcome | None = None
-        if o.copy_env or run_the_steps:
+        if o.copy_env or run_the_steps or self._will_run_post_create(record):
             outcome = self._bootstrap(record, plan, rlease, run_the_steps)
         baseline = self._baseline(record, plan, rlease)
         try:
@@ -1495,6 +1637,8 @@ class Creator:
             hook="post-create",
             object_id=active["id"],
             object_type="worktree",
+            path=active["path"],
+            repo=o.repo,
         )
         specs = hooks.configured_hooks(
             self.config, "post-create", o.hook_flags.get("post-create", [])
@@ -1510,6 +1654,14 @@ class Creator:
             reused=False,
             human=f"created {active['name']} on {active['branch'] or 'a detached HEAD'}",
         )
+        if outcome is not None and outcome.script is not None and not outcome.script.ok:
+            # TODO(#131): teardown, and the record's setup state `failed`. The worktree is kept
+            # and the record is `active`; the global post-create hooks have run
+            failed = self._script_failed(
+                outcome.script, "post-create", [], unwound=False, record=out
+            )
+            failed.stdout_text = active["path"]
+            raise failed
         if outcome is not None and outcome.failed_step is not None:
             n = len(outcome.steps)
             err = WtctlError(
