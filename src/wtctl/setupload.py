@@ -300,7 +300,8 @@ def check_env_files(tree: CommitTree, files: list[str]) -> None:
     for file in files:
         if any(comp.startswith(":") for comp in file.split("/")):
             # pathspec magic (``:(top)``, ``:/``, ``:!``, ``:(glob)``): refused here as well as
-            # in the declaration, and git runs with literal pathspecs besides
+            # in the declaration. This up-front refusal of every path component is the only
+            # protection against pathspec magic (git check-ignore rejects literal pathspecs)
             raise SetupError(
                 f"env file {_shown(file)} has a component that starts with ':'", CAUSE_ENV_FILE
             )
