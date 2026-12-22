@@ -152,7 +152,16 @@ class Project(E2E):
         post-create script started the server (before ``made`` recorded it) does not leak it.
         """
         if pids is None:
-            found = {int(f.read_text()) for f in self.root.rglob("pid") if f.parent.name == ".run"}
+            found: set[int] = set()
+            for f in self.root.rglob("pid"):
+                if f.parent.name != ".run":
+                    continue
+                try:
+                    text = f.read_text().strip()
+                except OSError:
+                    continue
+                if text.isdigit():  # an empty or partial pid file is skipped
+                    found.add(int(text))
             pids = sorted({*self.servers, *found})
         for pid in pids:
             if self.is_server(pid):  # command and a cwd under tmp_path
@@ -169,7 +178,9 @@ class Project(E2E):
                     os.kill(pid, signal.SIGKILL)
                 except ProcessLookupError:
                     continue
-        time.sleep(0.1)
+        deadline = time.monotonic() + 5
+        while any(self.is_server(p) for p in pids) and time.monotonic() < deadline:
+            time.sleep(0.05)
         assert not [p for p in pids if self.is_server(p)], "a setup server is still running"
 
     def wait_gone(self, pid: int) -> None:
