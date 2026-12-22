@@ -70,6 +70,7 @@ REFUSAL_REASONS = frozenset(
         "not_owned",
         "main_worktree",
         "locked",
+        "teardown",
     }
 )
 

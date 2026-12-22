@@ -245,7 +245,9 @@ class Remover:
         check after the script (step 8c)."""
         st.in_use()
         check = st.checks["in_use"]
-        if check["status"] == "fail" and not scanner_only:
+        if check["status"] == "fail" and scanner_only:
+            return
+        if check["status"] == "fail":
             raise self._refuse(
                 "in_use",
                 f"{st.record['id']} is in use by {len(check['details'])} process(es)",
