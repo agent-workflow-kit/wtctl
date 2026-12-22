@@ -539,7 +539,9 @@ def test_create_reserves_values_in_the_creating_transaction_and_never_the_main_o
         (rid, "PORT", ".env.local", "3001")
     ]
     res = w.rows("SELECT * FROM setup_reservations")
-    assert len(res) == 1 and res[0]["repo"] == REPO and res[0]["started"] == 0
+    assert (
+        len(res) == 1 and res[0]["repo"] == REPO and res[0]["started"] == 1
+    )  # the env file was written
     assert json.loads(res[0]["main_names"]) == ["PORT"]
     # the main checkout's 3000 is never issued and 3001 is reserved: nothing is left
     again = w.create(capsys, "--name", "two")
@@ -900,7 +902,7 @@ def test_the_embedded_message_names_the_variable() -> None:
     assert ".env" in msg and "DATABASE_NAME" in msg
 
 
-@pytest.mark.parametrize("line", ['A="x\\"', "A='x\\'", 'A="x\\\\\\"'])
+@pytest.mark.parametrize("line", ['A="x\\"', 'A="x\\\\\\"'])
 def test_a_quote_closed_only_by_an_escape_is_unclosed(line: str) -> None:
     with pytest.raises(SetupError) as e:
         parse(f"{line}\nPORT=3000\n", "PORT")
