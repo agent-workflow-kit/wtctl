@@ -9,6 +9,7 @@ from collections.abc import Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 
+from tests.tplcache import copy_template
 from tests.vectorlib import GIT, plain_git
 from wtctl.config import Config
 from wtctl.gateway import Gateway
@@ -17,6 +18,7 @@ from wtctl.mirror import Mirror
 from wtctl.state import State, state_path
 
 REPO = "example.test/org/repo"
+_TEMPLATE_SHAS: dict[int, list[str]] = {}
 
 
 def forge_loose_object(git_dir: Path, claimed_sha: str, kind: bytes, content: bytes) -> None:
@@ -57,8 +59,26 @@ class World:
         self.g(["commit", "-q", "-m", name], cwd)
         return self.g(["rev-parse", "HEAD"], cwd)
 
-    def build(self, n: int = 3) -> list[str]:
-        """A remote with ``n`` commits on main (filtering allowed), cloned to ``clone``."""
+    def build(self, n: int = 3, *, fresh: bool = False) -> list[str]:
+        """A remote with ``n`` commits on main (filtering allowed), cloned to ``clone``.
+
+        ``fresh`` builds it from scratch (commits dated now) instead of copying the per-process
+        template, for a test whose outcome depends on how old the commits are."""
+        if fresh:
+            shas = self._build_fresh(n)
+            self.record()
+            return shas
+
+        # Built once per process and copied (see tests/tplcache.py); `_build_fresh` is the recipe.
+        def make(tree: Path, home: Path) -> None:
+            fresh = World(tree, home)
+            _TEMPLATE_SHAS[n] = fresh._build_fresh(n)
+
+        copy_template(("mirror", n), make, self.tmp)
+        self.record()
+        return list(_TEMPLATE_SHAS[n])
+
+    def _build_fresh(self, n: int) -> list[str]:
         self.work.mkdir()
         self.g(["init", "-q", "-b", "main"])
         shas = [self.commit(f"c{i}") for i in range(1, n + 1)]
@@ -66,7 +86,6 @@ class World:
         self.g(["config", "uploadpack.allowFilter", "true"], self.remote)
         self.g(["remote", "add", "origin", str(self.remote)])
         self.g(["clone", "-q", str(self.remote), str(self.clone)], self.tmp)
-        self.record()
         return shas
 
     def record(self, repo: str = REPO, clone: Path | None = None, url: str | None = None) -> None:

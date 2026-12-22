@@ -379,13 +379,21 @@ def test_hard_link_inside_the_throwaway_is_refused_too(w: XW) -> None:
     assert w.invalid(s, dest, ["a", "b"]) == {"a": "hard_link", "b": "hard_link"}
 
 
-def test_fifo_socket_and_directory_sources_are_not_regular(w: XW) -> None:
+def test_fifo_socket_and_directory_sources_are_not_regular(
+    w: XW, monkeypatch: pytest.MonkeyPatch
+) -> None:
     s = w.src()
     base = Path(s["path"])
     os.mkfifo(base / "fifo")
     sock = socket.socket(socket.AF_UNIX)
-    sock.bind(str(base / "sock"))
-    sock.close()
+    # A socket path is limited to ~104 bytes and the (worker) tmp dir can be longer: chdir into
+    # `base` and bind a relative name, which creates the socket file there all the same.
+    monkeypatch.chdir(base)
+    try:
+        sock.bind("sock")
+    finally:
+        sock.close()
+    assert stat.S_ISSOCK((base / "sock").lstat().st_mode)
     (base / "dir").mkdir()
     dest = w.plain_dest()
     assert w.invalid(s, dest, ["fifo", "sock", "dir"]) == {

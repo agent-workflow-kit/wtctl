@@ -347,7 +347,9 @@ def graft_commit_graph(w: World, m, child: str, parent: str) -> None:  # noqa: A
 
 
 def test_e1c_a_forged_commit_graph_does_not_forge_ancestry(w: World) -> None:
-    shas = w.build(3)
+    # Fresh, not the copied template: the forged graph only misleads git while the commits made
+    # here are not newer than the clone's (a template built seconds earlier makes this flaky).
+    shas = w.build(3, fresh=True)
     u = unpushed_commit(w)
     m, tips = loose_mirror(w, shas)
     inject(w, m, u, w.clone)
