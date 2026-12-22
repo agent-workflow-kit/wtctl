@@ -766,7 +766,7 @@
         },
         "setup": {
           "type": "object",
-          "description": "Worktree setup (interface: Worktree setup). Designed for a later 1.x release.",
+          "description": "Worktree setup (interface: Worktree setup).",
           "properties": {
             "enabled": {
               "type": "boolean",
