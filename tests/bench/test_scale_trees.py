@@ -25,7 +25,7 @@ from typing import Any
 import pytest
 
 from tests.bench.test_small_setup import Small
-from tests.bench.world import bench_dir, cleanup_bench_dir, prepare_bench_dir
+from tests.bench.world import MARKER, bench_dir, cleanup_bench_dir, prepare_bench_dir
 
 pytestmark = pytest.mark.bench
 
@@ -135,8 +135,12 @@ def _case(
         series["create"].append(wall)
         if i == 0 and (n := _note_ok("create", so)):
             notes.append(n)
-        rec = json.loads(so)["record"]
-        rid = rec["id"]
+        try:
+            rec = json.loads(so)["record"]
+            rid = rec["id"]
+        except (ValueError, KeyError, TypeError) as exc:
+            notes.append(f"create output unparsable: {exc!r}: {_first_line(so, 200)}")
+            break
         if build:
             populate_build(Path(rec["path"]), *build)
         stop = False
@@ -174,13 +178,23 @@ def _case(
 
 @pytest.fixture(scope="module")
 def bench_base() -> Iterator[Path]:
-    """One prepared benchmark directory for the module; everything in it is deleted at the end."""
+    """The module's own ``scale`` subdirectory of the benchmark directory. Only that subdirectory
+    is ever emptied, so another module's data (``results.json``, ``BENCH_KEEP`` trees) survives a
+    run of the whole ``tests/bench`` directory. The base is prepared (and cleaned afterwards) only
+    when this module finds it without the marker."""
     base = bench_dir()
-    prepare_bench_dir(base)
+    created = not (base / MARKER).exists()
+    if created:
+        prepare_bench_dir(base)
+    scale = base / "scale"
+    shutil.rmtree(scale, ignore_errors=True)
+    scale.mkdir()
     try:
-        yield base
+        yield scale
     finally:
-        cleanup_bench_dir(base)
+        shutil.rmtree(scale, ignore_errors=True)
+        if created:
+            cleanup_bench_dir(base)
 
 
 def _run_case(
