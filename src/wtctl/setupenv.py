@@ -60,12 +60,13 @@ def _is_comment(line: str) -> bool:
 
 
 def _closes(rest: str) -> bool:
-    """Whether the quote that opens ``rest`` is closed on the line; a quote preceded by an odd
-    number of backslashes is escaped and does not close it."""
+    """Whether the quote that opens ``rest`` is closed on the line. Inside double quotes a quote
+    preceded by an odd number of backslashes is escaped and does not close it; inside single
+    quotes a backslash is literal (the shell rule)."""
     quote = rest[0]
     i = 1
     while i < len(rest):
-        if rest[i] == "\\":
+        if rest[i] == "\\" and quote == '"':
             i += 2
             continue
         if rest[i] == quote:
@@ -316,7 +317,8 @@ def _create_dest(wt_anchor: fsafe.Anchor, rel: str, data: bytes, mode: int) -> N
     fd = os.dup(wt_anchor.fd)
     try:
         for comp in parts[:-1]:
-            nfd, _created = fsafe.ensure_dir(wt_anchor, fd, comp)
+            # 0o777: the umask applies, like the parents of any other file of the worktree
+            nfd, _created = fsafe.ensure_dir(wt_anchor, fd, comp, mode=0o777)
             os.close(fd)
             fd = nfd
         out = fsafe.create_new_file(fd, parts[-1], mode=mode)
@@ -382,6 +384,9 @@ def write_env_files(
         anchor.close()
     if not planned:
         return []
+    # TODO(#131): a failed write unwinds the worktree instead of keeping it with setup.state
+    # failed, and mark_started runs before the first destination is created, so the kept
+    # reservation can be started with no file written. Revisit both with the teardown (#131).
     mark_started()
     done: list[str] = []
     for rel, data, mode in planned:

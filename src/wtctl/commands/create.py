@@ -1454,7 +1454,10 @@ class Creator:
         self._check_setup_start(record, plan, rlease)
         self._write_setup_env(record, rlease)
         # TODO(#130): scripts (pre-create before the worktree is added, post-create after bootstrap)
-        # TODO(#131): teardown on a setup failure, and the record's setup state
+        # TODO(#131): teardown on a setup failure, and the record's setup state. Also: a failed
+        # env write unwinds the worktree (documented deviation) instead of keeping it with
+        # setup.state failed, and the started reservation it keeps can have no file written
+        # (mark_started runs before the first destination is created).
         outcome: bootstrapper.Outcome | None = None
         if o.copy_env or run_the_steps:
             outcome = self._bootstrap(record, plan, rlease, run_the_steps)

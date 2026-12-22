@@ -902,7 +902,7 @@ def test_the_embedded_message_names_the_variable() -> None:
     assert ".env" in msg and "DATABASE_NAME" in msg
 
 
-@pytest.mark.parametrize("line", ['A="x\\"', "A='x\\'", 'A="x\\\\\\"'])
+@pytest.mark.parametrize("line", ['A="x\\"', 'A="x\\\\\\"'])
 def test_a_quote_closed_only_by_an_escape_is_unclosed(line: str) -> None:
     with pytest.raises(SetupError) as e:
         parse(f"{line}\nPORT=3000\n", "PORT")

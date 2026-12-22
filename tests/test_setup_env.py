@@ -13,8 +13,10 @@ import pytest
 
 from tests.createlib import CW
 from tests.removallib import RW
+from tests.schemacheck import validate
 from tests.test_setup_create_validate import assert_nothing_left, cause, opt_in, push_files
 from wtctl import fsafe, setupenv
+from wtctl.commands.create import Creator
 from wtctl.setupload import SetupError
 
 # -- rewriting ------------------------------------------------------------------------------
@@ -46,6 +48,20 @@ def test_only_the_value_is_replaced(line: str, want: str | None) -> None:
             rw(text, PORT="4000")
         return
     assert rw(text, PORT="4000") == f"# head\nA=1\n{want}\nB='x y' # c\n"
+
+
+def test_a_backslash_is_literal_in_single_quotes_of_a_line_that_is_not_listed() -> None:
+    assert rw("DIR='C:\\temp\\'\nPORT=1\n", PORT="2") == "DIR='C:\\temp\\'\nPORT=2\n"
+
+
+def test_a_backslash_still_escapes_in_double_quotes_of_a_line_that_is_not_listed() -> None:
+    with pytest.raises(SetupError):  # the quote is escaped, so it never closes on the line
+        rw('DIR="a\\"\nPORT=1\n', PORT="2")
+    assert rw('DIR="a\\" b"\nPORT=1\n', PORT="2") == 'DIR="a\\" b"\nPORT=2\n'
+
+
+def test_the_rest_of_an_unquoted_value_is_replaced() -> None:
+    assert rw("PORT=3000;x\n", PORT="4000") == "PORT=4000\n"
 
 
 def test_no_trailing_newline_crlf_and_unicode_are_kept() -> None:
@@ -273,6 +289,18 @@ def test_a_failed_write_leaves_no_partial_file(m: Main, monkeypatch: pytest.Monk
     assert not (m.wt / ".env").exists() and m.started == 1
 
 
+def test_a_new_parent_directory_of_an_env_file_follows_the_umask(m: Main) -> None:
+    (m.main / "apps" / "web").mkdir(parents=True)
+    (m.main / "apps" / "web" / ".env").write_text("PORT=1\n")
+    old = os.umask(0o022)
+    try:
+        m.write([row("PORT", "2", "apps/web/.env")])
+    finally:
+        os.umask(old)
+    for d in ("apps", "apps/web"):
+        assert stat.S_IMODE((m.wt / d).stat().st_mode) == 0o755
+
+
 # -- create ---------------------------------------------------------------------------------
 
 ENV = "# main\nPORT=3000 # port\nDB_NAME='maindb'\nKEEP=\"x y\"\n"
@@ -348,7 +376,9 @@ def test_a_failure_before_the_first_write_releases_the_reservation_and_leaves_no
     monkeypatch.setattr(setupenv, "rewrite_values", refuse)
     r = w.create(capsys, "--name", "bad")
     assert r.code == 12 and cause(r) == "setup_failed"
+    validate("wtctl/cli/error.json", r.json())
     assert r.json()["error"]["details"]["stage"] == "env-files"
+    assert r.json()["error"]["details"]["unwound"] is True
     assert_nothing_left(w)
     assert w.count("setup_reservations") == 0 and w.count("setup_values") == 0
 
@@ -362,6 +392,7 @@ def test_a_failure_after_setup_started_removes_the_worktree_and_keeps_the_reserv
     monkeypatch.setattr(setupenv, "_create_dest", boom)
     r = w.create(capsys, "--name", "late")
     assert r.code == 12 and cause(r) == "setup_failed", r.out
+    validate("wtctl/cli/error.json", r.json())
     assert w.count("records") == 0
     assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
     assert w.count("setup_reservations") == 1  # started: kept for teardown (#131)
@@ -465,7 +496,9 @@ def test_a_symlink_in_place_of_the_env_file_is_not_exempt(
 ) -> None:
     rwld.start_built(capsys, bootstrap=False)
     (rwld.wt / ".env.local").unlink()
-    (rwld.wt / ".env.local").symlink_to("/etc/hostname")
+    target = rwld.wt.parent / "elsewhere"
+    target.write_text("x")
+    (rwld.wt / ".env.local").symlink_to(target)
     assert ignored(rwld.st(capsys)) == [".env.local"]
 
 
@@ -497,3 +530,40 @@ def test_without_setup_the_same_ignored_file_is_dirt(
     world.start_built(capsys, bootstrap=False)
     (world.wt / ".env.local").write_text("x")
     assert ignored(world.st(capsys)) == [".env.local"]
+
+
+def test_a_failure_after_the_env_files_were_written_unwinds_and_keeps_the_reservation(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    main = w.clone / ".env.local"
+    before = (main.read_bytes(), main.stat().st_mtime_ns)
+    written: list[Path] = []
+    real = setupenv.write_env_files
+
+    def record_write(*a: Any, **k: Any) -> list[str]:
+        out = real(*a, **k)
+        written.extend(Path(w.clone.parent).rglob(".env.local"))
+        return out
+
+    def later(self: Any, record: Any, plan: Any, rlease: Any) -> None:
+        raise self._unwind_added(
+            record,
+            rlease,
+            what="a later step failed",
+            details={"cause": "baseline_incomplete"},
+            message=lambda text: text,
+            step="the baseline step",
+        )
+
+    monkeypatch.setattr(setupenv, "write_env_files", record_write)
+    monkeypatch.setattr(Creator, "_baseline", later)
+    r = w.create(capsys, "--name", "late2")
+    assert r.code == 12 and cause(r) == "baseline_incomplete", r.out
+    assert any(p != main for p in written)  # the files were really written first
+    assert w.count("records") == 0
+    assert w.g(["worktree", "list", "--porcelain"]).count("worktree ") == 1
+    assert w.g(["branch", "--list", "wt/*"]) == ""
+    assert not [p for p in w.root.rglob(".env.local") if p != main]
+    assert w.count("setup_reservations") == 1
+    assert w.rows("SELECT started FROM setup_reservations")[0]["started"] == 1
+    assert (main.read_bytes(), main.stat().st_mtime_ns) == before
