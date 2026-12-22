@@ -633,7 +633,7 @@
           ],
           "pattern": "^[A-Za-z0-9._-]+$",
           "default": "origin",
-          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id (interface: Local mode, No remote)."
+          "description": "null: the repo has no remote; requires local_mode, clone, base and a local/ repo id; the clone is the configured path only, with no mirror and no network git. Status and removal of its worktrees are refused until local-base containment is implemented (interface: Local mode, No remote)."
         },
         "local_mode": {
           "type": "boolean",

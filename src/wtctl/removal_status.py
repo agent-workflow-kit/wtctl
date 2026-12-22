@@ -27,7 +27,7 @@ from . import (
     repobaseline,
 )
 from .context import Context
-from .errors import WtctlError
+from .errors import UsageError, WtctlError
 from .gitsetup import open_git, with_filters
 from .hardgit import FETCH_CAUSES
 from .mirror import Mirror, Tips
@@ -170,6 +170,8 @@ class Status:
 
     def mirror_for(self) -> Mirror:
         r = self.record
+        if r["remote"] is None:  # made without a remote: there is nothing to mirror
+            raise WtctlError("fetch_failed", f"{r['id']} was made without a remote")
         url = r.get("fetch_url")
         if not url:
             clone = self.state.get_clone(r["repo"])
@@ -190,7 +192,10 @@ class Status:
         )
 
     def fetch(self) -> tuple[Mirror | None, Tips | None]:
-        """Refresh the mirror, waiting at most 5 s for the per-clone lease (never ``busy``)."""
+        """Refresh the mirror, waiting at most 5 s for the per-clone lease (never ``busy``). A
+        record made without a remote has no mirror: ``(None, None)``, nothing counts as pushed."""
+        if self.record["remote"] is None:
+            return None, None
         try:
             mirror = self.mirror_for()
             lease = self.state.lease(mirror.lease_name, wait=FETCH_LEASE_WAIT)
@@ -489,10 +494,38 @@ class Status:
         }
 
 
+def require_removal_supported(config: Any, record: dict[str, Any]) -> None:
+    """Refuse a worktree of a repo configured ``remote: null``, whatever ``--force`` says.
+
+    Such a repo has no remote, so the pushed test cannot apply, and the containment test of local
+    mode is not implemented yet: nothing may be removed on the strength of a test that cannot
+    run. A refusal here changes nothing.
+    """
+    # TODO(#120): remove this guard when removal checks containment in the local base.
+    if record["object_type"] != "worktree":
+        return
+    remote = config.repo(record["repo"]).remote
+    if remote is not None and record["remote"] is None:
+        # made without a remote, the repo has one now: the pushed test would run against a
+        # remote this worktree never had; --force does not override and no mirror is built
+        raise WtctlError(
+            "remote_mismatch",
+            f"{record['id']} was made without a remote, but repos.{record['repo']} has remote "
+            f"{remote!r} now: restore remote: null to remove it, or run forget",
+            details={"cause": "no_remote"},
+        )
+    if remote is None:
+        raise UsageError(
+            f"repos.{record['repo']} has no remote (remote: null): status and removal of its "
+            "worktrees need the local-base containment check, which is not implemented yet"
+        )
+
+
 def build(
     ctx: Context, record: dict[str, Any], *, merged_head: str | None, holder: str | None
 ) -> dict[str, Any]:
     """The ``status`` object of ``record`` (docs/interface.md, ``status``)."""
+    require_removal_supported(ctx.config, record)
     st = Status(ctx, record)
     if record["object_type"] == "throwaway":
         st.throwaway()
@@ -501,4 +534,4 @@ def build(
     return st.result()
 
 
-__all__ = ["Status", "build"]
+__all__ = ["Status", "build", "require_removal_supported"]

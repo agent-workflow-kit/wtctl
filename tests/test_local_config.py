@@ -1,8 +1,7 @@
-"""Local mode and ``remote: null`` in the commands, before they can honor them (issue #117).
+"""Local mode config in the commands (issues #117, #118, #119).
 
-``validate`` checks the config; a command that needs a remote refuses a repo without one and
-changes nothing; ``local_mode`` alone changes no removal yet (create in local mode:
-``test_local_create``).
+``validate`` checks the config; ``local_mode`` alone changes no removal yet (create in local
+mode: ``test_local_create``; a repo with no remote: ``test_no_remote``).
 """
 
 from __future__ import annotations
@@ -36,49 +35,6 @@ def _write(w: CW, repos: dict[str, object]) -> str:
     path = w.tmp / "config.yaml"
     path.write_text(json.dumps({**w.top, "auto_clone": True, "repos": repos}))
     return str(path)
-
-
-def assert_refused(w: CW, r: Run) -> None:
-    assert r.code == 2, (r.out, r.err)
-    error = r.json()["error"]
-    validate("wtctl/cli/error.json", r.json())
-    assert error["code"] == "usage"
-    assert "remote: null" in error["message"]
-    assert w.count("records") == 0
-    assert w.count("clones") == 0
-
-
-@pytest.mark.parametrize("missing_clone", [False, True])
-@pytest.mark.parametrize(
-    "argv",
-    [
-        ("locate", LOCAL),
-        ("clone", LOCAL),
-        ("create", "--repo", LOCAL),
-        ("create", "--repo", LOCAL, "--dry-run"),
-        ("create", "--throwaway", "--repo", LOCAL, "--ref", "0" * 40),
-        ("create", "--throwaway", "--repo", LOCAL, "--ref", "0" * 40, "--source", "local"),
-        ("create", "--throwaway", "--repo", LOCAL, "--ref", "0" * 40, "--source", "remote"),
-    ],
-)
-def test_commands_refuse_a_repo_without_a_remote(
-    capsys: pytest.CaptureFixture[str], world: CW, argv: tuple[str, ...], missing_clone: bool
-) -> None:
-    clone = world.tmp / "absent" if missing_clone else None
-    no_remote(world, clone)
-    before = world.snapshot()
-    assert_refused(world, world.cli(capsys, *argv))
-    assert world.snapshot() == before
-    assert not (world.tmp / "absent").exists()  # never cloned from a URL built from the id
-
-
-def test_adopt_refuses_a_repo_without_a_remote(
-    capsys: pytest.CaptureFixture[str], world: CW
-) -> None:
-    tree = world.tmp / "mine"
-    world.g(["worktree", "add", "-q", str(tree), "local-b"])
-    no_remote(world)
-    assert_refused(world, world.cli(capsys, "adopt", str(tree), "--repo", LOCAL, human=True))
 
 
 def test_local_mode_alone_changes_no_removal(capsys: pytest.CaptureFixture[str], world: CW) -> None:
@@ -123,19 +79,6 @@ def test_validate_warns_for_local_mode_without_a_base(
     assert "warning: repos.h.example/o/a.base: " in r.err
     for warning in r.json()["warnings"]:  # #120 restores the unqualified wording
         assert "does not apply local mode yet" in warning["message"]
-
-
-def test_validate_probe_of_a_repo_without_a_remote(
-    capsys: pytest.CaptureFixture[str], world: CW
-) -> None:
-    no_remote(world)
-    r = run_validate(capsys, world, "--probe")
-    assert r.code == 0, r.err
-    data = r.json()
-    validate("wtctl/cli/validate.json", data)
-    assert data["probe"]["clones"] == [{"repo": LOCAL, "status": "skipped"}]
-    assert data["probe"]["remotes"] == []
-    assert data["warnings"] == []
 
 
 def test_refused_repo_does_not_break_other_repos(

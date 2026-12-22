@@ -132,8 +132,6 @@ def _check_clone(probe: _Probe, repo_id: str) -> Item:
         return _item(fields, FAILED, "not_a_clone")
     if not stat.S_ISDIR(st.st_mode):
         return _item(fields, FAILED, "not_a_clone")
-    if s.remote is None:
-        return _item(fields, SKIPPED)  # TODO(#119): verify the clone without a remote
     try:
         verify_clone(probe.git, s.clone, repo_id, remote=s.remote, clone_url=s.clone_url)
     except (NotAClone, WtctlError):

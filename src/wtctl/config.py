@@ -35,7 +35,7 @@ from pydantic import (
 )
 
 from .actor import sanitize_user
-from .errors import UsageError, WtctlError
+from .errors import WtctlError
 from .setupdecl import SetupDeclaration, check_token_names
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -277,16 +277,6 @@ class RepoSettings:
     def setup_opted_in(self) -> bool:
         """Opted in by user config only (a repository cannot enable itself)."""
         return self.setup_enabled or self.setup_declaration is not None
-
-    def require_remote(self) -> str:
-        """The remote's name; a usage error for a repo configured with ``remote: null``."""
-        # TODO(#119): clone resolution, create, adopt and throwaways without a remote.
-        if self.remote is None:
-            raise UsageError(
-                f"repos.{self.repo_id} has no remote (remote: null): "
-                "this command does not support such a repo yet"
-            )
-        return self.remote
 
 
 class Config(_Model):
@@ -770,6 +760,19 @@ def _check_no_remote(cfg: Config, layers: list[tuple[str, dict[str, Any]]]) -> N
                 f"{_source_of(layers, keys)}: repos.{repo_id}.remote: null (no remote) "
                 f"requires {', '.join(wrong)}"
             )
+    owner: dict[str, str] = {}  # real path of a clone -> the first repo with no remote on it
+    for repo_id, rc in cfg.repos.items():
+        if rc.remote is not None or rc.clone is None:
+            continue
+        real = os.path.realpath(rc.clone)
+        if real in owner:
+            keys = ("repos", repo_id, "clone")
+            raise _invalid(
+                f"{_source_of(layers, keys)}: repos.{repo_id}.clone and "
+                f"repos.{owner[real]}.clone are the same directory, and both repos have "
+                "remote: null (no remote): one clone, one repo"
+            )
+        owner[real] = repo_id
 
 
 # ---------------------------------------------------------------- setup declarations

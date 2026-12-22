@@ -283,8 +283,29 @@ class Adopter:
         return Layout(os.path.dirname(parent), admin, dir_id)
 
     def _derive_repo(self, common: str) -> str:
-        """``--repo`` default: the repo id the URL of the clone's ``origin`` remote normalizes to
-        (a configured ``clone_url`` that matches also identifies one)."""
+        """``--repo`` default: a configured ``remote: null`` repo whose ``clone`` is this clone
+        (config allows at most one per clone; the clone's ``origin``, if any, is not read), else
+        the repo id the URL of the clone's ``origin`` remote normalizes to (a configured
+        ``clone_url`` that matches also identifies one)."""
+        local = self._local_candidates(common)
+        if local:
+            return local[0]
+        return self._derive_from_origin(common)
+
+    def _local_candidates(self, common: str) -> list[str]:
+        real = os.path.realpath(common)
+        out: list[str] = []
+        for rid in sorted(self.config.repos):
+            s = self.config.repo(rid)
+            if (
+                s.remote is None
+                and s.clone
+                and os.path.realpath(os.path.join(s.clone, ".git")) == real
+            ):
+                out.append(rid)
+        return out
+
+    def _derive_from_origin(self, common: str) -> str:
         r = self.git.run(
             ["config", "--no-includes", "-z", "--get-all", "remote.origin.url"],
             git_dir=common,
@@ -388,7 +409,7 @@ class Adopter:
             "created_branch": False,
             "head_at_create": info.head,
             "fetch_url": res.fetch_url,
-            "remote": settings.require_remote(),
+            "remote": settings.remote,
             "reflog_start_ts": state.timestamp(),
             "reflog_start_sha": info.reflog_start_sha,
             "baseline_digest": baseline.digest,
