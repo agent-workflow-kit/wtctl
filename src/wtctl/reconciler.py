@@ -412,8 +412,9 @@ class Reconciler:
         crashed = rec["dir_id"] is None  # killed before create recorded the worktree
         where = ", ".join(f"{i['path']} ({i['detail']})" for i in shown)
         more = f" and {total - len(shown)} more" if total > len(shown) else ""
+        remedy = unwind.remedy(shown, unwind.bound_notes(baseline.items))
         note = (
-            f"the repo-config baseline could not be recorded: {unwind.remedy(shown, unwind.bound_notes(baseline.items))}, or finish "
+            f"the repo-config baseline could not be recorded: {remedy}, or finish "
             f"with `wtctl remove`; at {where}{more}"
         )
         updates: dict[str, Any] = {"admin_dir": admin, "dir_id": dir_id, "last_error": note[:500]}
