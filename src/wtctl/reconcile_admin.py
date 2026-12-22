@@ -11,7 +11,7 @@ import re
 from dataclasses import dataclass
 from typing import Any
 
-from . import fsafe, fsafe_child, removal_content, removalfs
+from . import fsafe, fsafe_child, localbase, removal_content, removalfs
 from .hardgit import Git
 from .mirror import Mirror, Tips, find_path, parse_cat_file_batch, verify_path
 
@@ -134,9 +134,16 @@ def decide(
     mirror_tips: Any,
     config: Any,
     state: Any,
+    local: localbase.Containment | None = None,
+    no_remote_now: bool = False,
 ) -> Verdict:
     """Apply the deletion conditions to an inspected, present entry. ``mirror_tips()`` returns
-    ``(Mirror | None, Tips | None)`` and is called only when a pushed commit is needed."""
+    ``(Mirror | None, Tips | None)`` and is called only when a pushed commit is needed.
+
+    ``local`` is the containment of a local-mode repo's base: then the entry's HEAD and every
+    commit of its attributed HEAD reflog must be contained in it (pushed, or on some other local
+    branch, does not count) and ``mirror_tips`` is never called. ``no_remote_now`` is a record made
+    without a remote whose repo has one now: nothing can vouch for it, the entry is kept."""
     admin, common = rec["admin_dir"], rec["common_dir"]
     if info["locked"]:
         return Verdict("keep", message="the admin entry is locked")
@@ -152,6 +159,13 @@ def decide(
         return Verdict("kept_unpushed", head, "the admin entry holds submodule git directories")
     if info["refs_files"]:
         return Verdict("kept_unpushed", head, "the admin entry holds per-worktree refs")
+    if no_remote_now:
+        return Verdict(
+            "kept_unpushed",
+            head,
+            "the record was made without a remote, but its repo has one now: restore "
+            "remote: null or run forget",
+        )
     pushed_cache: dict[str, bool] = {}
     mirror_box: list[tuple[Mirror | None, Tips | None]] = []
 
@@ -165,6 +179,8 @@ def decide(
             pushed_cache[sha] = mirror.is_pushed(sha, tips).pushed
         return pushed_cache[sha]
 
+    if local is not None:
+        return _decide_local(rec, head, info, git, config, state, local)
     if not reachable_locally(git, common, head) and not pushed(head):
         return Verdict(
             "kept_unpushed",
@@ -184,4 +200,45 @@ def decide(
     for sha in sorted(seen):
         if not pushed(sha):
             return Verdict("kept_unpushed", sha, "a commit in the HEAD reflog is not pushed")
+    return Verdict("delete", head, head=head, head_file=info.get("head_file"))
+
+
+def _decide_local(
+    rec: dict[str, Any],
+    head: str,
+    info: dict[str, Any],
+    git: Git,
+    config: Any,
+    state: Any,
+    local: localbase.Containment,
+) -> Verdict:
+    """The local-mode conditions: the same predicate as removal (containment in the record's
+    base, never "any local branch", never pushed). A reflog that still names an amended or
+    rebased commit keeps the entry."""
+    if not local.available:
+        problem = local.base.problem or "unavailable"
+        return Verdict(
+            "kept_unpushed",
+            head,
+            f"the local base is unavailable ({problem}): nothing is contained",
+        )
+    if not local.contains(head).pushed:
+        return Verdict(
+            "kept_unpushed", head, "the HEAD of the admin entry is not in the local base"
+        )
+    inp = removal_content.Inputs(git=git, state=state, record=rec, config=config, disposable=[])
+    entries = removal_content.read_reflog(inp)
+    start = removal_content._epoch(rec["reflog_start_ts"] or "")
+    seen = (
+        None
+        if entries is None or start is None
+        else removal_content.reflog_tips(entries, start, rec["reflog_start_sha"])
+    )
+    if seen is None:
+        return Verdict("kept_unpushed", head, "the HEAD reflog is missing or unreadable")
+    for sha in sorted(seen):
+        if not local.contains(sha).pushed:
+            return Verdict(
+                "kept_unpushed", sha, "a commit in the HEAD reflog is not in the local base"
+            )
     return Verdict("delete", head, head=head, head_file=info.get("head_file"))
