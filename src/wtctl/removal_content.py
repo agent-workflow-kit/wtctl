@@ -257,6 +257,16 @@ class Hasher:
     def digest(self, rel: str) -> str | None:
         return bootstrapper._hash_entry(self._wt, self._cache, rel, self.budget)
 
+    def is_regular(self, rel: str) -> bool:
+        """Whether ``rel`` is a regular file (not a link, not special), without following links."""
+        parts = rel.split("/")
+        try:
+            parent = self._cache.get(tuple(parts[:-1]))
+            st = self._wt.anchor.fs.lstat_at(parent, parts[-1])
+        except (fsafe.FsafeError, OSError):
+            return False
+        return fsafe.kind_of_mode(st.mode) == "file"
+
     def gitlink_state(self, rel: str) -> str:
         """What stands at the tracked gitlink path ``rel``, without following links: ``absent``,
         ``empty`` (an empty directory, what an uninitialised submodule leaves), ``initialised``
@@ -338,6 +348,7 @@ def tracked_untracked_ignored(inp: Inputs) -> dict[str, dict[str, Any]]:
     # TODO(#121): in local mode (``inp.local``) ignored files are not dirt: ``ignored`` passes and
     # they are listed in ``ignored_deletions``; until then they refuse as with local mode off.
     created = Created.load(inp.state, inp.record["id"])
+    setup_env = setup_env_files(inp)
     disposable = Disposable(inp.disposable)
     tracked: list[dict[str, Any]] = []
     untracked: list[dict[str, Any]] = []
@@ -377,7 +388,7 @@ def tracked_untracked_ignored(inp: Inputs) -> dict[str, dict[str, Any]]:
                 continue
             rel = e.path.rstrip("/")
             is_dir = e.path.endswith("/")
-            if _ignored_ok(rel, is_dir, created, disposable, hasher):
+            if _ignored_ok(rel, is_dir, created, disposable, hasher, setup_env):
                 continue
             ignored.append({"path": _text(e.path)})
     tracked += [{"path": _text(p), "detail": "hidden_changes"} for p in hidden]
@@ -393,9 +404,25 @@ def tracked_untracked_ignored(inp: Inputs) -> dict[str, dict[str, Any]]:
     }
 
 
+def setup_env_files(inp: Inputs) -> frozenset[str]:
+    """The env files of the record's worktree setup reservation (none for a repo that is not opted
+    in): exempt from the ignored check by exact path, whatever their content."""
+    reservation = inp.state.reservation(inp.record["id"])
+    if reservation is None:
+        return frozenset()
+    return frozenset(v["file"] for v in reservation["values"])
+
+
 def _ignored_ok(
-    rel: str, is_dir: bool, created: Created, disposable: Disposable, hasher: Hasher
+    rel: str,
+    is_dir: bool,
+    created: Created,
+    disposable: Disposable,
+    hasher: Hasher,
+    setup_env: frozenset[str] = frozenset(),
 ) -> bool:
+    if not is_dir and rel in setup_env and hasher.is_regular(rel):
+        return True  # git reported it ignored and untracked; a link or special file is not exempt
     if created.under_ignored_dir(rel):
         return True
     if not is_dir:

@@ -732,7 +732,7 @@ class State:
     def mark_setup_started(self, record_id: str) -> bool:
         """Mark setup started: call immediately before the first script runs or the first env
         file is written, whichever comes first. Idempotent; False when there is no reservation."""
-        # TODO(#129): called before the first env file is written; TODO(#130) before a script
+        # called before the first env file is written (#129); TODO(#130) before a script
         with self._txn() as c:
             cur = c.execute(
                 "UPDATE setup_reservations SET started = 1 WHERE record_id = ?", (record_id,)

@@ -12,14 +12,19 @@ unquoted without blanks, quotes or ``#``, then optionally blanks and a ``#`` com
 that touches the value (``3000#x``) is refused rather than guessed at: a shell reads that ``#`` as
 part of the value.
 
-Seam: TODO(#129) the env-file rewriting uses :func:`parse_env` and writes the worktree's copies.
+The worktree's copies are made by :func:`write_env_files`: each listed file is read from the main
+checkout (the same no-follow rules), the listed lines are rewritten **in memory** with the reserved
+values, and the result is created exclusively (never overwriting, never following a link) in the
+worktree with the source's permission bits. There is no copy-then-edit window.
 """
 
 from __future__ import annotations
 
+import contextlib
 import os
 import re
-from collections.abc import Collection, Iterable
+import stat
+from collections.abc import Callable, Collection, Iterable, Mapping, Sequence
 from dataclasses import dataclass
 
 from . import fsafe
@@ -136,6 +141,12 @@ def lines_embedding(text: str, value: str, names: Collection[str]) -> bool:
 def read_env_file(anchor: fsafe.Anchor, rel: str) -> bytes:
     """One file of the main checkout: every component no-follow, a regular file with link count 1,
     at most :data:`MAX_ENV_BYTES`. Raises :class:`SetupError` (``env_file``)."""
+    return read_env_file_mode(anchor, rel)[0]
+
+
+def read_env_file_mode(anchor: fsafe.Anchor, rel: str) -> tuple[bytes, int]:
+    """:func:`read_env_file` and the permission bits (``0o7777`` masked to ``0o777``) of the file
+    as opened."""
     parts = rel.split("/")
     shown = _shown(rel)
     try:
@@ -145,6 +156,7 @@ def read_env_file(anchor: fsafe.Anchor, rel: str) -> bytes:
         finally:
             os.close(dirfd)
         try:
+            mode = stat.S_IMODE(os.fstat(fd).st_mode) & 0o777
             data = b""
             while len(data) <= MAX_ENV_BYTES:
                 chunk = os.read(fd, MAX_ENV_BYTES + 1 - len(data))
@@ -162,7 +174,7 @@ def read_env_file(anchor: fsafe.Anchor, rel: str) -> bytes:
         ) from None
     if len(data) > MAX_ENV_BYTES:
         raise SetupError(f"env file {shown} is larger than {MAX_ENV_BYTES} bytes", CAUSE_ENV_FILE)
-    return data
+    return data, mode
 
 
 @dataclass(frozen=True)
@@ -245,3 +257,134 @@ def embedded_message(file: str, variable: str) -> str:
         f"setup_value_embedded: a line of {shown} other than the assignment of {name} "
         "contains its main checkout value; that line keeps it in every worktree"
     )
+
+
+def assigns_any(data: bytes | str, names: Collection[str]) -> bool:
+    """Whether some line of ``data`` assigns one of ``names`` (the line shape of
+    :data:`_NAME_AT_START`; a comment never does). Used by ``copy_env`` to skip a file that would
+    compete with the worktree's own value."""
+    text = data if isinstance(data, str) else data.decode("utf-8", "replace")
+    wanted = set(names)
+    return any(
+        (m := _NAME_AT_START.match(line)) is not None and m.group("name") in wanted
+        for line in _lines(text)
+    )
+
+
+def _unsafe_value(value: str) -> bool:
+    return not value or any(c in value for c in "\"'\\#$`\n\r\x00 \t")
+
+
+def rewrite_values(text: str, values: Mapping[str, str], label: str) -> str:
+    """``text`` with the one assignment of each name of ``values`` given its new value: only the
+    value itself is replaced (between the quotes when quoted); every other byte, line ending,
+    comment and trailing comment is kept. Raises :class:`SetupError` (``env_file``) when a name is
+    not assigned exactly once in the shape wtctl accepts, or a value could not be written safely.
+    """
+    found = parse_env(text, values.keys(), label)  # also refuses a BOM and a NUL
+    raw = text.split("\n")
+    for name, new in values.items():
+        if _unsafe_value(new):
+            raise SetupError(
+                f"{label}: the value reserved for {name} cannot be written", CAUSE_ENV_FILE
+            )
+        line = raw[found[name].line]
+        cr = "\r" if line.endswith("\r") else ""
+        body = line[:-1] if cr else line
+        m = _NAME_AT_START.match(body)
+        assert m is not None
+        start = len(body) - len(body[m.end() :].lstrip(_BLANKS))
+        v = re.compile(_VALUE + _TAIL).match(body, start)
+        if v is None:  # parse_env accepted this very line
+            raise SetupError(f"{label}: the line that assigns {name} changed", CAUSE_ENV_FILE)
+        group = next(g for g in ("dq", "sq", "bare") if v.group(g) is not None)
+        a, b = v.span(group)
+        raw[found[name].line] = body[:a] + new + body[b:] + cr
+    out = "\n".join(raw)
+    again = parse_env(out, values.keys(), label)
+    if {n: a.value for n, a in again.items()} != dict(values):
+        raise SetupError(
+            f"{label}: the rewritten file does not hold the reserved values", CAUSE_ENV_FILE
+        )
+    return out
+
+
+def _create_dest(wt_anchor: fsafe.Anchor, rel: str, data: bytes, mode: int) -> None:
+    """Create ``rel`` below the worktree anchor: parents no-follow (made when missing), the file
+    exclusively with ``mode``; a partial file is removed again."""
+    parts = rel.split("/")
+    fd = os.dup(wt_anchor.fd)
+    try:
+        for comp in parts[:-1]:
+            nfd, _created = fsafe.ensure_dir(wt_anchor, fd, comp)
+            os.close(fd)
+            fd = nfd
+        out = fsafe.create_new_file(fd, parts[-1], mode=mode)
+        try:
+            view = memoryview(data)
+            while view:
+                view = view[os.write(out, view) :]
+            os.fsync(out)
+        except OSError:
+            with contextlib.suppress(OSError):
+                os.unlink(parts[-1], dir_fd=fd)
+            raise
+        finally:
+            os.close(out)
+    finally:
+        os.close(fd)
+
+
+def write_env_files(
+    main_checkout: str,
+    wt_anchor: fsafe.Anchor,
+    values: Sequence[Mapping[str, str]],
+    *,
+    main_values: Mapping[str, str] | None,
+    mark_started: Callable[[], object],
+) -> list[str]:
+    """Write the worktree's copy of every env file of ``values`` (``{name, file, value}`` rows of
+    the reservation). Everything is read, rewritten and checked first; ``mark_started`` is called
+    immediately before the first write (a failure before it leaves nothing written). The main
+    checkout is only read. ``main_values`` (what the create saw) must still be what the files say.
+    Returns the paths written. Raises :class:`SetupError` (``env_file``) for a file that cannot
+    be used and ``OSError``/``fsafe.FsafeError`` when a write fails (a file this call created
+    is then removed only if it was partial; the caller's unwind removes the rest)."""
+    by_file: dict[str, dict[str, str]] = {}
+    for row in values:
+        by_file.setdefault(row["file"], {})[row["name"]] = row["value"]
+    try:
+        anchor = fsafe.open_anchor(main_checkout, expected=None)
+    except fsafe.FsafeError as exc:
+        raise SetupError(
+            f"the main checkout cannot be opened to read its env files ({exc.kind})", CAUSE_ENV_FILE
+        ) from None
+    planned: list[tuple[str, bytes, int]] = []
+    try:
+        for rel in sorted(by_file):
+            raw, mode = read_env_file_mode(anchor, rel)
+            try:
+                text = raw.decode("utf-8")
+            except UnicodeDecodeError:
+                raise SetupError(
+                    f"env file {_shown(rel)} of the main checkout is not valid UTF-8",
+                    CAUSE_ENV_FILE,
+                ) from None
+            label = f"env file {_shown(rel)}"
+            if main_values is not None:
+                now = parse_env(text, by_file[rel].keys(), label)
+                if any(main_values.get(n) != a.value for n, a in now.items()):
+                    raise SetupError(
+                        f"{label}: changed in the main checkout during create", CAUSE_ENV_FILE
+                    )
+            planned.append((rel, rewrite_values(text, by_file[rel], label).encode("utf-8"), mode))
+    finally:
+        anchor.close()
+    if not planned:
+        return []
+    mark_started()
+    done: list[str] = []
+    for rel, data, mode in planned:
+        _create_dest(wt_anchor, rel, data, mode)
+        done.append(rel)
+    return done

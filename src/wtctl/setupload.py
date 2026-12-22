@@ -12,9 +12,8 @@ holds only those ``.gitignore`` files.
 
 Nothing here runs a script or writes outside a private directory that is removed again.
 
-Seams: TODO(#128) values (reading the main checkout's env files, reserving values), TODO(#129)
-env-file rewriting, TODO(#130) running scripts (the blobs read here are for their saved copies),
-TODO(#131) teardown.
+Seams: the env files are read and written by ``setupenv``; TODO(#130) running scripts (the blobs
+read here are for their saved copies), TODO(#131) teardown.
 """
 
 from __future__ import annotations

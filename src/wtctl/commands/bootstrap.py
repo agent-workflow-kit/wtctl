@@ -81,6 +81,7 @@ def run(ctx: Context) -> Result:
                 rerun=True,
                 warn=warnings.append,
                 on_tick=bootstrapper.lease_ticker(lease),
+                setup_values=(state.reservation(record["id"]) or {}).get("values", []),
             )
             if lease.lost:
                 raise WtctlError(
