@@ -465,3 +465,43 @@ def test_the_private_directory_and_logs_are_owned_by_the_user_with_private_modes
     assert stat.S_IMODE(logs.stat().st_mode) == 0o700 and logs.stat().st_uid == os.geteuid()
     for d in logs.iterdir():
         assert stat.S_IMODE(d.stat().st_mode) == 0o700
+
+
+# -- hostile script paths ----------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "run0",
+    ["./../escape.sh", "scripts/../../escape.sh", "scripts//pre.sh", "scripts/"],
+)
+def test_a_script_path_that_leaves_the_tree_is_refused_and_nothing_runs(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, run0: str
+) -> None:
+    marker = tmp_path / "ran"
+    (tmp_path / "escape.sh").write_text(f"#!/bin/sh\ntouch {marker}\n")
+    push_scripts(
+        w,
+        decl(**{"pre-create": {"run": [run0]}}),
+        {PRE: f"#!/bin/sh\ntouch {marker}\n"},
+    )
+    r = w.create(capsys, "--name", "esc")
+    assert r.code == 12 and r.json()["error"]["details"]["cause"] == "setup_declaration"
+    assert not marker.exists() and w.count("records") == 0 and w.count("setup_reservations") == 0
+
+
+def test_a_pre_create_script_that_is_a_symlink_in_the_commit_never_runs(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    marker = tmp_path / "ran"
+    push_scripts(
+        w,
+        decl(**{"pre-create": script(PRE)}),
+        {"scripts/real.sh": f"#!/bin/sh\ntouch {marker}\n"},
+    )
+    (w.work / PRE).symlink_to("real.sh")
+    w.g(["add", "-f", "."], w.work)
+    w.g(["commit", "-q", "-m", "link"], w.work)
+    w.g(["push", "-q", str(w.remote), "main"], w.work)
+    r = w.create(capsys, "--name", "link")
+    assert r.code == 12 and r.json()["error"]["details"]["cause"] == "setup_declaration"
+    assert not marker.exists() and w.count("records") == 0
