@@ -164,13 +164,43 @@ def admin_for_path(common_dir: str, path: str) -> str | None:
     return hits[0] if len(hits) == 1 else None
 
 
+# Git 2.56 and later open an admin entry's ``locked`` file to read the reason, so
+# ``git worktree list`` blocks on a fifo until the caller's limit. wtctl never opens such a file
+# and the listing could never finish, so a fifo-like lock file gets this short limit instead.
+LOCK_FIFO_LIST_TIMEOUT = 5.0
+LIST_TIMEOUT = 60.0
+
+
+def list_timeout(common_dir: str) -> float:
+    """The limit for one ``git worktree list``: short when any admin entry's ``locked`` entry is
+    not a regular file (checked with ``lstat``, never opened), the usual limit otherwise. The
+    outcome of a blocked listing is the same timeout failure the callers already handle."""
+    try:
+        with os.scandir(os.path.join(common_dir, "worktrees")) as it:
+            for e in it:
+                try:
+                    st = os.lstat(os.path.join(e.path, "locked"))
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    return LOCK_FIFO_LIST_TIMEOUT
+    except OSError:
+        pass
+    return LIST_TIMEOUT
+
+
 def worktree_entries(git: Git, common_dir: str) -> list[WorktreeEntry]:
     """Every worktree of the clone (the main one first), cross-checked against the admin entries
     (a path with a newline can forge entries): their number, and their paths when every
     ``gitdir`` file holds an absolute path."""
     gitdirs = admin_gitdirs(common_dir)
     n = len(gitdirs)
-    r = git.run(["worktree", "list", "--porcelain"], git_dir=common_dir, cwd=common_dir, timeout=60)
+    r = git.run(
+        ["worktree", "list", "--porcelain"],
+        git_dir=common_dir,
+        cwd=common_dir,
+        timeout=list_timeout(common_dir),
+    )
     if r.returncode != 0 or r.timed_out:
         raise create_failed("cannot list the worktrees of the clone")
     try:
