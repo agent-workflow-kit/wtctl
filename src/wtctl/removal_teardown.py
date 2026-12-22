@@ -109,6 +109,7 @@ class Teardown:
         self.stale: list[str] = []  # stored events the current declaration no longer has
         self.copies: dict[str, tuple[str, bytes]] = {}  # event -> (relative path, bytes)
         self.pre_ran = False
+        self.pinned: tuple[dict[str, dict[str, Any]], dict[str, tuple[str, bytes]]] | None = None
         self.results: list[ScriptResult] = []
         self.load()
 
@@ -169,6 +170,28 @@ class Teardown:
             if event in self.events
         ]
 
+    def pin(self) -> None:
+        """Remember what the confirmation showed: the commands and the script bytes. What runs
+        is only ever this (:meth:`unpinned_problem`)."""
+        self.pinned = (
+            {e: {"run": list(c["run"]), "timeout": c["timeout"]} for e, c in self.events.items()},
+            dict(self.copies),
+        )
+
+    def unpinned_problem(self) -> Problem | None:
+        """None while the commands and script bytes are those shown at the confirmation (or
+        nothing was pinned); else the ``declaration_invalid`` refusal that they changed."""
+        if self.pinned is None:
+            return None
+        events, copies = self.pinned
+        same = {e: {"run": list(c["run"]), "timeout": c["timeout"]} for e, c in self.events.items()}
+        if same == events and self.copies == copies:
+            return None
+        return Problem(
+            DECLARATION_INVALID,
+            "the teardown commands or script files changed since the confirmation; nothing was run",
+        )
+
     def load(self) -> None:
         """Read the current declaration of a usable worktree. The user-config declaration is used
         whole; else ``.worktree`` of the worktree, read no-follow (a regular file). What is read is
@@ -220,7 +243,7 @@ class Teardown:
         try:
             data = read_worktree_script(wt, COMMITTED_NAME)
         except ScriptRefused as exc:
-            if "(missing)" in exc.message:
+            if exc.kind == "missing":
                 raise _Missing(f"{COMMITTED_NAME} is not in the worktree") from None
             raise _Invalid(f"{COMMITTED_NAME}: {exc.message}") from None
         try:
@@ -349,7 +372,11 @@ class Teardown:
         """Run ``event``. ``pre-remove`` of a usable worktree runs in the worktree (its own script
         file, looked at just before the run); everything else runs in a private directory that
         holds only the saved copy of the script, with the reserved values in the environment."""
-        cmd = self.events[event]
+        cmd = self.events.get(event)
+        if cmd is None:
+            result = refused_result(event, f"no {event} command is declared any more")
+            self.results.append(result)
+            return result
         run = [str(x) for x in cmd["run"]]
         env, mask = self._env(event)
         kw: dict[str, Any] = {
@@ -367,7 +394,12 @@ class Teardown:
                 rec = self.record
                 with open_worktree(rec["path"], rec["admin_dir"], rec["dir_id"]) as wt:
                     if rel is not None:
-                        read_worktree_script(wt, rel)
+                        data = read_worktree_script(wt, rel)
+                        if event in self.copies and data != self.copies[event][1]:
+                            raise ScriptRefused(
+                                f"script {rel!r} changed since the check; it was not run",
+                                kind="changed",
+                            )
                     result = run_event(event, run, cwd=wt.cwd, **kw)
             else:
                 data = b""

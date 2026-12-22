@@ -26,6 +26,7 @@ import dataclasses
 import json
 import os
 import sys
+from collections.abc import Callable
 from typing import Any
 
 from . import (
@@ -360,7 +361,7 @@ class Remover:
         td = self.td
         if td is None or not self._runs_teardown:
             return
-        problem = td.check()
+        problem = td.check() or td.unpinned_problem()
         if problem is None:
             self.checks["teardown"] = {"status": "pass", "details": []}
             return
@@ -376,6 +377,7 @@ class Remover:
         """What the confirmation shows of the teardown: the commands that will run."""
         if not self._runs_teardown or self.td is None:
             return []
+        self.td.pin()  # what runs is what is shown here, nothing else
         return [f"  teardown runs {line}" for line in self.td.shown()]
 
     def _pre_remove(self) -> None:
@@ -420,21 +422,20 @@ class Remover:
 
     def _note_refusal(self, exc: WtctlError) -> None:
         """A refusal or failure after ``pre-remove`` ran: the reservation says so (the teardown is
-        ``failed``, ``last_refusal`` holds the reason of a refusal); a later ``remove`` runs the
+        already ``failed``; ``last_refusal`` holds the reason of a refusal, and is cleared for any
+        other failure so an earlier attempt's reason is not left stale); a later ``remove`` runs the
         teardown again. Nothing is written after a lost lease: the record is another's then."""
         if not self.pre_ran or self.td_closed or self.rlease.lost:
             return
         reason = exc.fields.get("reason") if exc.code == "refused" else None
         try:
-            self.state.set_teardown(
-                self.rid,
-                "failed",
-                (self.state.reservation(self.rid) or {"results": []})["results"],
+            self.state.set_last_refusal(self.rid, None if reason is None else str(reason))
+        except Exception as note_exc:  # noqa: BLE001
+            # not raised: the refusal being handled is what the caller must see; a warning says
+            # the reservation may not show it
+            self.warnings.append(
+                f"the refusal could not be recorded on the reservation ({type(note_exc).__name__})"
             )
-            if reason is not None:
-                self.state.set_last_refusal(self.rid, str(reason))
-        except Exception:  # noqa: BLE001 - the refusal itself is what the caller reports
-            pass
 
     def _normal(self, rec: Record) -> Result:
         if not self._pre_first:  # a record with pre-remove waits after that script (step 8c)
@@ -999,6 +1000,18 @@ class Remover:
         )
         self._pre_hooks()
         self._stored_pre_remove()
+        return self._noting(lambda: self._unplaced_tail(rec, plan, shown))
+
+    def _noting(self, step: Callable[[], Result]) -> Result:
+        """Run what follows ``pre-remove`` for a record without a usable worktree: a refusal or
+        failure of it is noted on the reservation, as in :meth:`_delete_normal`."""
+        try:
+            return step()
+        except WtctlError as exc:
+            self._note_refusal(exc)
+            raise
+
+    def _unplaced_tail(self, rec: Record, plan: Plan, shown: list[str]) -> Result:
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             rec = self._fresh_record()
             admin = removal_delete.admin_check(self.state, rec, self.del_budget)
@@ -1063,6 +1076,9 @@ class Remover:
         )
         self._pre_hooks()
         self._stored_pre_remove()
+        return self._noting(lambda: self._partial_tail(rec))
+
+    def _partial_tail(self, rec: Record) -> Result:
         with self.state.lease(clone_lease(rec["clone_path"]), wait=self.config.lease_wait_s):
             again = Status(self.ctx, self._fresh_record())  # the hooks and the prompt took time
             again.budget = self.budget
@@ -1480,8 +1496,33 @@ class Remover:
         except WtctlError:
             self._set_last_error(rec, "deleted; the record could not be marked removed")
             raise
-        self._teardown_post()
         out = record_object(removed, self.state.bootstrap_summary(removed["id"]))
+        try:
+            self._teardown_post()
+        except BaseException:
+            # an interrupt or a termination during post-remove: the record is removed, so the
+            # global hooks and the log still say so; the teardown stays failed, then it re-raises
+            with contextlib.suppress(Exception):
+                self._announce_removed(removed, out, branch_deleted, kept)
+            raise
+        self._announce_removed(removed, out, branch_deleted, kept)
+        data = {
+            "record": out,
+            "checks": self.ordered(),
+            "overridden": list(self.overridden),
+            "branch_deleted": branch_deleted,
+            "branch_kept_reason": kept,
+            "warnings": self.warnings,
+        }
+        if self.ignored_deletions is not None:
+            data["ignored_deletions"] = self.ignored_deletions
+        human = f"removed {removed['name']} ({_escape(removed['path'])})"
+        return Result(data, human=human)
+
+    def _announce_removed(
+        self, removed: Record, out: dict[str, Any], branch_deleted: bool, kept: str | None
+    ) -> None:
+        """The global ``post-remove`` hooks and the ``remove`` log entry of a removed record."""
         payload = hooks.build_payload(
             "post-remove",
             object_type="worktree",
@@ -1517,18 +1558,6 @@ class Remover:
             },
             rec=removed,
         )
-        data = {
-            "record": out,
-            "checks": self.ordered(),
-            "overridden": list(self.overridden),
-            "branch_deleted": branch_deleted,
-            "branch_kept_reason": kept,
-            "warnings": self.warnings,
-        }
-        if self.ignored_deletions is not None:
-            data["ignored_deletions"] = self.ignored_deletions
-        human = f"removed {removed['name']} ({_escape(removed['path'])})"
-        return Result(data, human=human)
 
     # -- the end of the teardown (after the record is `removed`) -------------------------------
 
@@ -1545,6 +1574,7 @@ class Remover:
                 self.state.release_unstarted(self.rid)
             return
         try:
+            self.state.set_last_refusal(self.rid, None)  # the record is removed: nothing refused
             if self.o.skip_teardown:
                 td.mark_skipped()
                 return
@@ -1557,8 +1587,20 @@ class Remover:
                         "the reserved values are kept"
                     )
                     return
+                if self.rlease.lost:  # the record is another invocation's now: write nothing
+                    self.warnings.append(
+                        "post-remove was not run: the lease on the record was lost"
+                    )
+                    return
                 td.mark_running()
-                result = td.run("post-remove", lease_ticker(self.rlease))
+                try:
+                    result = td.run("post-remove", lease_ticker(self.rlease))
+                except BaseException:
+                    # an interrupt or termination: the teardown stays failed (a later remove of a
+                    # removed record has nothing to run; the reserved values are kept)
+                    with contextlib.suppress(Exception):
+                        td.mark_failed()
+                    raise
                 if self.rlease.lost:
                     self.warnings.append(
                         "post-remove was stopped: the lease on the record was lost"
@@ -1572,7 +1614,6 @@ class Remover:
                     )
                     return
             td.mark_complete()
-            self.state.set_last_refusal(self.rid, None)
         except Exception as exc:  # noqa: BLE001 - the worktree is gone; report, keep the values
             self.warnings.append(
                 f"the teardown could not be finished ({type(exc).__name__}); the reserved values "

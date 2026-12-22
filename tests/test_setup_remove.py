@@ -736,3 +736,491 @@ def test_local_mode_deletes_ignored_files_but_not_the_env_files_and_runs_the_tea
     assert "cache.ignored" in listed and ".env.local" not in listed
     assert (out / "pre-remove.txt").exists() and (out / "post-remove.txt").exists()
     assert not Path(rec["path"]).exists()
+
+
+# -- the teardown that runs is the one that was confirmed (round 1, R1) --------------------------
+
+
+def after_the_last_recheck(monkeypatch: pytest.MonkeyPatch, change: Any) -> None:
+    """Run ``change()`` once step 8a's re-check has passed (so the edit is not caught as dirty),
+    right before the teardown check of that step."""
+    real = Remover._adopt_seen
+
+    def spy(self: Remover) -> None:
+        real(self)
+        change()
+
+    monkeypatch.setattr(Remover, "_adopt_seen", spy)
+
+
+@pytest.mark.parametrize("force", [False, True])
+@pytest.mark.parametrize("change", ["other_argv", "dropped_pre_remove"])
+def test_a_declaration_rewritten_after_the_confirmation_refuses_teardown_and_runs_nothing(
+    w: CW,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    change: str,
+    force: bool,
+) -> None:
+    other = "scripts/other.sh"
+    rec, out = made(w, capsys, tmp_path)
+    wt = Path(rec["path"])
+    new = (
+        decl_with(**{"pre-remove": script(other), "post-remove": script(DOWN)})
+        if change == "other_argv"
+        else decl_with(**{"post-remove": script(DOWN)})
+    )
+
+    def rewrite() -> None:  # after the re-check, so it is the teardown check that finds it
+        (wt / "scripts" / "other.sh").write_text(down_body(out, "echo other > /dev/null\n"))
+        (wt / "scripts" / "other.sh").chmod(0o755)
+        (wt / ".worktree").write_text(json.dumps(new))
+
+    after_the_last_recheck(monkeypatch, rewrite)
+    err = refusal(remove(w, capsys, rec["id"], *(("--force",) if force else ()), human=force))
+    assert err["reason"] == "teardown" and err["details"]["cause"] == "declaration_invalid"
+    assert "confirmation" in err["message"]
+    assert not list(out.iterdir()) and wt.is_dir()
+    assert reservation(w)["teardown"] == "none"
+    assert [x["state"] for x in w.records()] == ["active"]
+
+
+def test_a_script_swapped_between_the_check_and_the_run_is_not_run(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    wt = Path(rec["path"])
+    real = removal_teardown.Teardown.run
+
+    def swap_then_run(self: Any, event: str, on_tick: Any, **kw: Any) -> Any:
+        (wt / "scripts" / "down.sh").write_text(f"#!/bin/sh\necho swapped > {out}/swapped\n")
+        return real(self, event, on_tick, **kw)
+
+    monkeypatch.setattr(removal_teardown.Teardown, "run", swap_then_run)
+    err = refusal(remove(w, capsys, rec["id"]))
+    assert err["reason"] == "teardown" and err["details"]["cause"] == "script_failed"
+    assert not list(out.iterdir()) and wt.is_dir()
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", "teardown")
+
+
+def test_running_an_event_that_is_no_longer_declared_is_a_refusal_not_a_key_error(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    seen: list[Any] = []
+    real = removal_teardown.Teardown.open.__func__  # type: ignore[attr-defined]
+
+    def spy(cls: Any, *a: Any, **k: Any) -> Any:
+        td = real(cls, *a, **k)
+        seen.append(td)
+        return td
+
+    monkeypatch.setattr(removal_teardown.Teardown, "open", classmethod(spy))
+    assert remove(w, capsys, rec["id"], "--dry-run").code == 0
+    td = seen[-1]
+    td.events.pop("pre-remove")
+    result = td.run("pre-remove", None)
+    assert not result.ok and "no pre-remove command" in str(result.start_error)
+    assert not list(out.iterdir())
+
+
+# -- the kind of a refused script file, not its wording (R2) -------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("mutate", "cause"),
+    [("missing", "declaration_missing"), ("directory", "declaration_invalid")],
+)
+def test_the_declaration_file_problem_is_classified_by_kind_not_message(
+    w: CW,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    mutate: str,
+    cause: str,
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    wt = Path(rec["path"])
+    (wt / ".worktree").unlink()
+    if mutate == "directory":
+        (wt / ".worktree").mkdir()
+    real = removal_teardown.read_worktree_script
+
+    def reworded(wt_: Any, rel: str) -> bytes:
+        try:
+            return real(wt_, rel)
+        except removal_teardown.ScriptRefused as exc:
+            raise removal_teardown.ScriptRefused("a different wording", kind=exc.kind) from None
+
+    monkeypatch.setattr(removal_teardown, "read_worktree_script", reworded)
+    err = refusal(remove(w, capsys, rec["id"], "--force", human=True))
+    assert err["details"]["cause"] == cause
+
+
+# -- every refusal after pre-remove is recorded (R3, R6) -----------------------------------------
+
+
+def test_a_partial_record_refused_after_the_stored_pre_remove_records_the_refusal(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    (Path(rec["path"]) / ".git").unlink()
+    w.set_state(rec["id"], "partial")
+    monkeypatch.setattr(
+        Remover,
+        "_partial_kept_reason",
+        lambda self, rec: (_ for _ in ()).throw(
+            self._refuse("locked", "forced refusal after pre-remove", details={"lock_reason": ""})
+        ),
+    )
+    err = refusal(remove(w, capsys, rec["id"], human=True))
+    assert err["reason"] == "locked" and (out / "pre-remove.txt").exists()
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", "locked")
+
+
+def test_an_unplaced_record_refused_after_the_stored_pre_remove_records_the_refusal(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    w.set_state(rec["id"], "partial")
+    import sqlite3
+
+    conn = sqlite3.connect(w.db)
+    conn.execute("UPDATE records SET dir_id = NULL")
+    conn.commit()
+    conn.close()
+    monkeypatch.setattr(
+        Remover,
+        "_prepare_audits",
+        lambda self, rec, plan: (_ for _ in ()).throw(
+            self._refuse("locked", "forced refusal after pre-remove", details={"lock_reason": ""})
+        ),
+    )
+    err = refusal(remove(w, capsys, rec["id"], human=True))
+    assert err["reason"] == "locked" and (out / "pre-remove.txt").exists()
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", "locked")
+
+
+def test_a_failure_that_is_not_a_refusal_clears_an_earlier_attempts_reason(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    pid = server(rec["path"])
+    try:
+        assert refusal(remove(w, capsys, rec["id"]))["reason"] == "in_use"
+        assert reservation(w)["last_refusal"] == "in_use"
+    finally:
+        stop(pid)
+    for _ in range(100):
+        if not alive(pid):
+            break
+        time.sleep(0.05)
+    from wtctl.errors import WtctlError
+
+    def busy(self: Remover, rec: Any, *, wait_after_pre: bool) -> Any:
+        raise WtctlError("busy", "another invocation holds it")
+
+    monkeypatch.setattr(Remover, "_delete_locked", busy)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 12, r.out
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", None)
+
+
+def test_a_refusal_that_cannot_be_recorded_leaves_a_warning_and_the_refusal(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    pid = server(rec["path"])
+    seen: list[Remover] = []
+    real = Remover._note_refusal
+
+    def spy(self: Remover, exc: Any) -> None:
+        seen.append(self)
+        real(self, exc)
+
+    def broken(*a: Any, **k: Any) -> bool:
+        raise RuntimeError("disk full")
+
+    monkeypatch.setattr(Remover, "_note_refusal", spy)
+    monkeypatch.setattr("wtctl.state.State.set_last_refusal", broken)
+    try:
+        err = refusal(remove(w, capsys, rec["id"]))
+    finally:
+        stop(pid)
+    assert err["reason"] == "in_use"  # the refusal itself is still what is reported
+    assert any("could not be recorded" in x for x in seen[0].warnings)
+
+
+# -- the end of the teardown (R5, R7) ------------------------------------------------------------
+
+
+def stuck_refusal_then_success(
+    w: CW, capsys: pytest.CaptureFixture[str], rec: dict[str, Any]
+) -> None:
+    """A first attempt leaves ``last_refusal`` set (a server still runs after pre-remove)."""
+    pid = server(rec["path"])
+    try:
+        assert refusal(remove(w, capsys, rec["id"]))["reason"] == "in_use"
+    finally:
+        stop(pid)
+    for _ in range(100):
+        if not alive(pid):
+            break
+        time.sleep(0.05)
+    assert reservation(w)["last_refusal"] == "in_use"
+
+
+def test_last_refusal_is_cleared_when_the_record_is_removed_even_if_post_remove_fails(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    flag = tmp_path / "post-fails"
+    rec, out = made(
+        w,
+        capsys,
+        tmp_path,
+        extra=f'if [ "$WTCTL_EVENT" = post-remove ] && [ -e {flag} ]; then exit 5; fi\n',
+    )
+    stuck_refusal_then_success(w, capsys, rec)
+    flag.write_text("x")
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", None)
+
+
+def test_last_refusal_is_cleared_when_skip_teardown_removes_the_record(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    stuck_refusal_then_success(w, capsys, rec)
+    r = remove(w, capsys, rec["id"], "--skip-teardown", human=True)
+    assert r.code == 0, r.out
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("skipped", None)
+
+
+def post_hook(tmp_path: Path, marker: Path) -> str:
+    path = tmp_path / "post-hook.sh"
+    path.write_text(f"#!/bin/sh\ncat > /dev/null\necho ran > {marker}\n")
+    path.chmod(0o755)
+    return f"post-remove={path}"
+
+
+def test_an_interrupt_during_post_remove_still_runs_the_global_hooks_and_logs_the_removal(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    marker = tmp_path / "global-post-hook"
+    real = removal_teardown.Teardown.run
+
+    def interrupted(self: Any, event: str, on_tick: Any, **kw: Any) -> Any:
+        if event == "post-remove":
+            raise KeyboardInterrupt
+        return real(self, event, on_tick, **kw)
+
+    monkeypatch.setattr(removal_teardown.Teardown, "run", interrupted)
+    with pytest.raises(KeyboardInterrupt):
+        remove(w, capsys, rec["id"], "--hook", post_hook(tmp_path, marker))
+    assert marker.read_text() == "ran\n"  # the removal happened: the hook is told
+    assert not Path(rec["path"]).exists()
+    assert [x["state"] for x in w.records()] == ["removed"]
+    held = reservation(w)
+    assert (held["teardown"], held["last_refusal"]) == ("failed", None)
+    logged = w.rows("SELECT 1 FROM sqlite_master LIMIT 1")  # the state db is intact
+    assert logged is not None
+
+
+def test_a_lease_lost_before_post_remove_runs_no_post_remove_and_writes_nothing(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, out = made(w, capsys, tmp_path)
+    seen: list[Remover] = []
+    real_locked = Remover._locked
+
+    def spy(self: Remover, r: Any) -> Any:
+        seen.append(self)
+        return real_locked(self, r)
+
+    real_post = removal_teardown.Teardown.check_post
+
+    def then_lose(self: Any) -> Any:
+        problem = real_post(self)
+        seen[-1].rlease.lost = True
+        return problem
+
+    monkeypatch.setattr(Remover, "_locked", spy)
+    monkeypatch.setattr(removal_teardown.Teardown, "check_post", then_lose)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out  # the worktree is gone: the command does not fail
+    assert any("lease on the record was lost" in x for x in r.json()["warnings"])
+    assert (out / "pre-remove.txt").exists() and not (out / "post-remove.txt").exists()
+    assert reservation(w)["teardown"] == "failed"  # what pre-remove left; nothing was written
+
+
+# -- interrupts and lost leases before the delete (R8) -------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("where", "ran_pre"),
+    [
+        ("recheck_8a", False),
+        ("between_refresh_and_run", False),
+        ("global_hook", False),
+        ("wait_8c", True),
+    ],
+)
+def test_an_interrupt_before_the_delete_leaves_the_worktree_and_a_truthful_teardown(
+    w: CW,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+    ran_pre: bool,
+) -> None:
+    from wtctl import idlewait
+
+    rec, out = made(w, capsys, tmp_path)
+
+    def boom(*a: Any, **k: Any) -> Any:
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as patched:
+        if where == "recheck_8a":
+            patched.setattr(Remover, "_adopt_seen", boom)
+        elif where == "between_refresh_and_run":
+            real = Remover._refresh_copies
+
+            def refreshed(self: Remover) -> None:
+                real(self)
+                raise KeyboardInterrupt
+
+            patched.setattr(Remover, "_refresh_copies", refreshed)
+        elif where == "global_hook":
+            patched.setattr(Remover, "_pre_hooks", boom)
+        else:
+            patched.setattr(idlewait.IdleWait, "wait", boom)
+        with pytest.raises(KeyboardInterrupt):
+            remove(w, capsys, rec["id"])
+    assert Path(rec["path"]).is_dir() and [x["state"] for x in w.records()] == ["active"]
+    assert (out / "pre-remove.txt").exists() is ran_pre
+    assert reservation(w)["teardown"] == ("failed" if ran_pre else "none")
+    assert remove(w, capsys, rec["id"]).code == 0  # nothing is stuck
+
+
+@pytest.mark.parametrize("where", ["recheck_8a", "between_refresh_and_run", "wait_8c"])
+def test_a_lost_lease_before_the_delete_stops_without_writing(
+    w: CW,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    where: str,
+) -> None:
+    from wtctl import idlewait
+
+    rec, out = made(w, capsys, tmp_path)
+    seen: list[Remover] = []
+    real_locked = Remover._locked
+
+    def spy(self: Remover, r: Any) -> Any:
+        seen.append(self)
+        return real_locked(self, r)
+
+    monkeypatch.setattr(Remover, "_locked", spy)
+
+    def lose() -> None:
+        seen[-1].rlease.lost = True
+
+    if where == "recheck_8a":
+        real_adopt = Remover._adopt_seen
+        monkeypatch.setattr(Remover, "_adopt_seen", lambda self: (real_adopt(self), lose()))
+    elif where == "between_refresh_and_run":
+        real_refresh = Remover._refresh_copies
+        monkeypatch.setattr(Remover, "_refresh_copies", lambda self: (real_refresh(self), lose()))
+    else:
+        real_wait = idlewait.IdleWait.wait
+
+        def waited(self: Any, *a: Any, **k: Any) -> Any:
+            result = real_wait(self, *a, **k)
+            lose()
+            return result
+
+        monkeypatch.setattr(idlewait.IdleWait, "wait", waited)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 12 and "lease" in r.json()["error"]["message"], r.out
+    assert Path(rec["path"]).is_dir() and [x["state"] for x in w.records()] == ["active"]
+    assert (out / "pre-remove.txt").exists() is (where == "wait_8c")
+    assert reservation(w)["last_refusal"] is None
+
+
+# -- a real SIGINT (R8) --------------------------------------------------------------------------
+
+
+def test_a_real_sigint_stops_the_script_group_and_leaves_a_failed_teardown(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    pidfile = tmp_path / "sleeper.pid"
+    declaration = decl_with(**{"pre-remove": script(DOWN, timeout=120)})
+    rec, _ = made(
+        w,
+        capsys,
+        tmp_path,
+        declaration,
+        {DOWN: f"#!/bin/sh\nsleep 300 &\necho $! > {pidfile}\nwait\n"},
+    )
+    env = {
+        "PATH": os.environ["PATH"],
+        "HOME": str(w.home),
+        "XDG_CONFIG_HOME": str(w.home / ".config"),
+        "XDG_STATE_HOME": str(w.home / ".local" / "state"),
+        "XDG_DATA_HOME": str(w.home / ".local" / "share"),
+        "XDG_CACHE_HOME": str(w.home / ".cache"),
+    }
+    p = subprocess.Popen(
+        [sys.executable, "-m", "wtctl", "--config", w.config(), "--json", "--actor", "auto:t",
+         "remove", rec["id"], "--yes"],
+        stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=w.tmp,
+    )  # fmt: skip
+    sleeper = 0
+    try:
+        deadline = time.monotonic() + 60
+        while time.monotonic() < deadline and p.poll() is None:
+            if pidfile.exists() and pidfile.read_text().strip():
+                sleeper = int(pidfile.read_text())
+                break
+            time.sleep(0.1)
+        assert sleeper, "the script never started"
+        p.send_signal(signal.SIGINT)  # the exact child this test started
+        p.communicate(timeout=60)
+    except subprocess.TimeoutExpired:
+        p.kill()  # still only the exact Popen
+        p.communicate()
+        raise
+    finally:
+        if sleeper and alive(sleeper):
+            stop_sleeper(sleeper)
+    assert p.returncode != 0
+    for _ in range(100):
+        if not alive(sleeper):
+            break
+        time.sleep(0.05)
+    else:
+        raise AssertionError("the process group of the script was not stopped")
+    held = reservation(w)
+    assert held["teardown"] == "failed"
+    assert Path(rec["path"]).is_dir() and [x["state"] for x in w.records()] == ["active"]
+
+
+def stop_sleeper(pid: int) -> None:
+    """The ``sleep 300`` this test's script started, by its recorded pid, after checking it."""
+    try:
+        with open(f"/proc/{pid}/cmdline", "rb") as f:
+            if b"sleep" not in f.read():
+                return
+        os.kill(pid, signal.SIGKILL)
+    except (FileNotFoundError, ProcessLookupError):
+        pass

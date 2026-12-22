@@ -53,6 +53,15 @@ def test_removal_is_by_id_prefix_or_path_and_needs_no_confirmation(w: TW) -> Non
     assert leaks(w.troot) == []
 
 
+def test_skip_teardown_by_a_human_on_a_throwaway_is_a_usage_error_and_changes_nothing(
+    w: TW,
+) -> None:
+    rec = mk(w)
+    r = w.run("remove", rec["id"], "--skip-teardown", human=True)
+    assert r.code == 2, r.err
+    assert Path(rec["path"]).is_dir() and w.state_of(rec["id"]) == "active"
+
+
 def test_removal_runs_no_git_and_writes_no_audit_record(w: TW) -> None:
     from tests.createlib import Spy
 

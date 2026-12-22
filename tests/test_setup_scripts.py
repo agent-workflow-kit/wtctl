@@ -527,6 +527,30 @@ def test_a_directory_a_missing_file_and_an_oversized_file_are_refused(wt: Worktr
             read_worktree_script(wt, rel)
 
 
+def test_a_refused_script_carries_the_kind_of_the_refusal_not_only_a_message(
+    wt: Worktree,
+) -> None:
+    root = Path(wt.path)
+    (root / "d").mkdir()
+    (root / "big.sh").write_bytes(b"x" * (1024 * 1024 + 1))
+    (root / "real.sh").write_text("x")
+    (root / "link.sh").symlink_to("real.sh")
+    expected = {
+        "missing.sh": "missing",
+        "link.sh": "symlink",
+        "d": "not_regular",
+        "big.sh": "oversize",
+        "../x": "name",
+    }
+    for rel, kind in expected.items():
+        with pytest.raises(ScriptRefused) as raised:
+            read_worktree_script(wt, rel)
+        assert raised.value.kind == kind, rel
+    # the kind does not depend on the wording of the message
+    assert ScriptRefused("anything at all (missing)", kind="symlink").kind == "symlink"
+    assert ScriptRefused("no kind given").kind is None
+
+
 def test_a_fifo_is_not_opened(wt: Worktree) -> None:
     os.mkfifo(Path(wt.path) / "pipe.sh")
     with pytest.raises(ScriptRefused):  # refused by type, so this does not block
