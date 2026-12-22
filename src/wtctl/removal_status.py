@@ -27,6 +27,7 @@ from . import (
     removal_integrity,
     removal_teardown,
     repobaseline,
+    setup_view,
 )
 from .context import Context
 from .errors import UsageError, WtctlError
@@ -543,6 +544,10 @@ class Status:
         }
         if self.ignored_deletions is not None:
             out["ignored_deletions"] = self.ignored_deletions
+        if r["object_type"] == "worktree":  # read-only: status runs no script and writes nothing
+            setup = setup_view.member(self.state.reservation(r["id"]))
+            if setup is not None:
+                out["setup"] = setup
         return out
 
 

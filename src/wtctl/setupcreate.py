@@ -144,7 +144,7 @@ class CreateScripts:
             values=reservation["values"],
         )
         mask = mask_list(self.config, self.environ, env, reservation["values"])
-        return run_event(
+        result = run_event(
             event,
             list(script.run),
             timeout=script.timeout,
@@ -158,6 +158,8 @@ class CreateScripts:
             logs_root=self.logs_root,
             warn=self.warn,
         )
+        self.state.add_result(record["id"], result.as_dict())  # shown by show and status
+        return result
 
     # -- the teardown after a failed create ----------------------------------------------------
 
@@ -329,7 +331,9 @@ class CreateScripts:
             with private_script_dir(file.path if file else None, file.data if file else b"") as d:
                 return self._run("pre-create", record, d, on_tick)
         except ScriptRefused as exc:
-            return refused_result("pre-create", exc.message)
+            refused = refused_result("pre-create", exc.message)
+            self.state.add_result(record["id"], refused.as_dict())
+            return refused
 
     def post_create(
         self, record: Mapping[str, Any], wt: Worktree, on_tick: Tick | None
@@ -348,5 +352,7 @@ class CreateScripts:
             try:
                 read_worktree_script(wt, rel)
             except ScriptRefused as exc:
-                return refused_result("post-create", exc.message)
+                refused = refused_result("post-create", exc.message)
+                self.state.add_result(record["id"], refused.as_dict())
+                return refused
         return self._run("post-create", record, wt.cwd, on_tick)
