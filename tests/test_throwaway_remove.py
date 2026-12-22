@@ -205,9 +205,11 @@ def test_a_real_process_with_its_cwd_inside_refuses_and_then_lets_go(w: TW) -> N
         assert p.is_dir()
     finally:
         # the exact pid we launched, after checking it is still our sleep
-        cmdline = Path(f"/proc/{pid}/cmdline")
-        if cmdline.exists() and cmdline.read_bytes().startswith(b"sleep\0"):
-            os.kill(pid, 15)
+        try:
+            if Path(f"/proc/{pid}/cmdline").read_bytes().startswith(b"sleep\0"):
+                os.kill(pid, 15)
+        except (FileNotFoundError, ProcessLookupError):
+            pass  # already gone (reading an exiting process fails with ESRCH)
     for _ in range(50):
         if not Path(f"/proc/{pid}").exists():
             break

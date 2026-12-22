@@ -214,11 +214,26 @@ def server(cwd: str, seconds: int = 300) -> int:
 
 
 def alive(pid: int) -> bool:
+    """True while ``pid`` exists and is not a zombie. Reading ``/proc/<pid>/stat`` of a process
+    that is exiting fails with ESRCH (``ProcessLookupError``), not only ENOENT: that is gone too."""
     try:
         with open(f"/proc/{pid}/stat") as f:
             return f.read().split(") ")[-1][0] != "Z"
-    except FileNotFoundError:
+    except (FileNotFoundError, ProcessLookupError):
         return False
+
+
+def test_alive_treats_a_process_that_is_exiting_as_gone(monkeypatch: pytest.MonkeyPatch) -> None:
+    """Reading ``/proc/<pid>/stat`` while the process exits fails with ESRCH: not a crash (#166)."""
+    real_open = open
+
+    def exiting(path: Any, *a: Any, **k: Any) -> Any:
+        if str(path).endswith("/stat") and str(path).startswith("/proc/"):
+            raise ProcessLookupError(3, "No such process")
+        return real_open(path, *a, **k)
+
+    monkeypatch.setattr("builtins.open", exiting)
+    assert alive(2**22 + 1) is False
 
 
 def stop(pid: int) -> None:
@@ -1240,10 +1255,15 @@ def test_a_real_sigint_stops_the_script_group_and_leaves_a_failed_teardown(
         "XDG_DATA_HOME": str(w.home / ".local" / "share"),
         "XDG_CACHE_HOME": str(w.home / ".cache"),
     }
+    # A test run started from a background job, ``nohup`` or some CI wrappers has SIGINT ignored,
+    # and the child inherits that: Python then never installs its KeyboardInterrupt handler and the
+    # signal below is a no-op (the run hangs until the timeout). The child resets it to the default
+    # itself (preexec_fn), so this process's own signal disposition is never touched.
     p = subprocess.Popen(
         [sys.executable, "-m", "wtctl", "--config", w.config(), "--json", "--actor", "auto:t",
          "remove", rec["id"], "--yes"],
         stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True, env=env, cwd=w.tmp,
+        preexec_fn=lambda: signal.signal(signal.SIGINT, signal.SIG_DFL),
     )  # fmt: skip
     sleeper = 0
     try:
@@ -1260,16 +1280,20 @@ def test_a_real_sigint_stops_the_script_group_and_leaves_a_failed_teardown(
         p.kill()  # still only the exact Popen
         p.communicate()
         raise
+    stopped = False
+    try:
+        # wtctl has exited: its script group must be gone without help from this test (the cleanup
+        # below must not be what stops it). A loaded machine gets a generous bound.
+        for _ in range(200):
+            if not alive(sleeper):
+                stopped = True
+                break
+            time.sleep(0.05)
     finally:
-        if sleeper and alive(sleeper):
+        if not stopped:
             stop_sleeper(sleeper)
     assert p.returncode != 0
-    for _ in range(100):
-        if not alive(sleeper):
-            break
-        time.sleep(0.05)
-    else:
-        raise AssertionError("the process group of the script was not stopped")
+    assert stopped, "the process group of the script was not stopped"
     held = reservation(w)
     assert held["teardown"] == "failed"
     assert Path(rec["path"]).is_dir() and [x["state"] for x in w.records()] == ["active"]

@@ -444,7 +444,10 @@ class Sleeper:
 
     def stop(self) -> None:
         if self.alive():
-            os.kill(self.pid, signal.SIGKILL)
+            try:
+                os.kill(self.pid, signal.SIGKILL)
+            except ProcessLookupError:  # exited between alive() and the kill
+                pass
 
 
 @pytest.mark.skipif(not Path("/proc/self/cwd").exists(), reason="needs /proc")
