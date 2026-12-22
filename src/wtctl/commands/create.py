@@ -200,8 +200,10 @@ class Creator:
             if value is not None:
                 worktrees.check_ref_name(self.git, value, what=what)
         resolver = Resolver(self.config, self.state, self.git)
-        res = resolver.locate(o.repo, auto_clone=False if self.dry else None)
-        if o.standing_in is not None and not here.same_clone(o.standing_in, res.common_dir):
+        # --here never clones: the clone is the one the caller stands in
+        no_clone = self.dry or o.standing_in is not None
+        res = resolver.locate(o.repo, auto_clone=False if no_clone else None)
+        if o.standing_in is not None and not here.same_clone(o.standing_in, res.clone_path):
             raise WtctlError(
                 "remote_mismatch",
                 f"--here: {o.repo} resolves to the clone {res.clone_path}, not to the clone the "

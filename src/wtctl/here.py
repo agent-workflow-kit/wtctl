@@ -1,6 +1,7 @@
 """``wtctl create --here``: name the repo by the current directory (docs/interface.md, create).
 
-Reads files only: the nearest ancestor of the resolved current directory that has a ``.git`` entry
+Reads files only, apart from one hardened ``git config`` read of the origin URL: the nearest
+ancestor of the resolved current directory that has a ``.git`` entry
 gives the common git dir, through no-follow reads of ``.git`` and, for a linked worktree, of its
 admin entry (whose back-pointer must agree). The directory is untrusted, so nothing here runs git
 in it and nothing here decides the clone: the caller runs normal clone resolution for the id found
@@ -21,6 +22,7 @@ from .errors import UsageError, WtctlError
 from .gitsetup import open_git
 
 MAX_POINTER = 4096
+MAX_CONFIG = 65536
 GITDIR_PREFIX = "gitdir: "
 
 
@@ -63,7 +65,7 @@ def _identities(path: str) -> set[tuple[int, int]]:
     return out
 
 
-def _read_small(path: str) -> bytes | None:
+def _read_small(path: str, limit: int = MAX_POINTER) -> bytes | None:
     """A regular file's content (at most ``MAX_POINTER`` bytes), read without following a link;
     None for anything else or an unreadable or larger file."""
     try:
@@ -73,12 +75,12 @@ def _read_small(path: str) -> bytes | None:
     try:
         if not stat.S_ISREG(os.fstat(fd).st_mode):
             return None
-        data = os.read(fd, MAX_POINTER + 1)
+        data = os.read(fd, limit + 1)
     except OSError:
         return None
     finally:
         os.close(fd)
-    return None if len(data) > MAX_POINTER else data
+    return None if len(data) > limit else data
 
 
 def _text_line(data: bytes | None) -> str | None:
@@ -105,6 +107,40 @@ def _is_gitdir(path: str) -> bool:
         return False
 
 
+def _looks_like_gitdir(path: str) -> bool:
+    """A git directory (bare repository, ``.git``, a module directory): a regular ``HEAD`` with
+    ``objects`` and ``refs`` directories. The search never climbs out of one."""
+    try:
+        return (
+            stat.S_ISREG(os.lstat(os.path.join(path, "HEAD")).st_mode)
+            and stat.S_ISDIR(os.lstat(os.path.join(path, "objects")).st_mode)
+            and stat.S_ISDIR(os.lstat(os.path.join(path, "refs")).st_mode)
+        )
+    except OSError:
+        return False
+
+
+def _core_worktree(gitdir: str) -> str | None:
+    """The ``core.worktree`` value of ``gitdir/config`` (a bounded read, no git, no includes)."""
+    data = _read_small(os.path.join(gitdir, "config"), MAX_CONFIG)
+    if data is None:
+        return None
+    section = ""
+    value = None
+    for raw in data.decode("utf-8", "replace").splitlines():
+        line = raw.strip()
+        if line.startswith("["):
+            section = line.split("]", 1)[0][1:].strip().lower()
+            continue
+        key, sep, val = line.partition("=")
+        if section == "core" and sep and key.strip().lower() == "worktree":
+            val = val.strip()
+            if len(val) >= 2 and val[0] == val[-1] == '"':
+                val = val[1:-1]
+            value = val
+    return value or None
+
+
 @dataclasses.dataclass(frozen=True)
 class _Where:
     top: str  # the directory that holds the `.git` entry
@@ -114,6 +150,8 @@ class _Where:
 
 def _find(cwd: str) -> _Where:
     for top in _ancestors(cwd):
+        if _looks_like_gitdir(top):
+            raise _no_repo(f"{_shown(top)} is a git directory, not a working tree")
         entry = os.path.join(top, ".git")
         try:
             st = os.lstat(entry)
@@ -142,7 +180,17 @@ def _linked(top: str, entry: str) -> _Where:
         raise _no_repo(f"{_shown(entry)} names no git directory")
     common_line = _text_line(_read_small(os.path.join(admin, "commondir")))
     if common_line is None:
-        # a gitdir with no commondir (separate git dir, submodule) is a repository of its own
+        # a gitdir with no commondir (separate git dir, submodule) is a repository of its own, but
+        # a pointer at another working tree's `.git` must not make that one stand in
+        wt = _core_worktree(admin)
+        if wt is not None:
+            ok = _same(os.path.join(admin, wt), top)  # submodules, and any layout that says so
+        else:
+            # `git clone --separate-git-dir` records no core.worktree: accept a git directory
+            # that is not itself some working tree's `.git` (or inside one)
+            ok = ".git" not in admin.split(os.sep)
+        if not ok:
+            raise _no_repo(f"{_shown(entry)} names a git directory that is not this one's")
         return _Where(top, admin, None)
     common = os.path.realpath(os.path.join(admin, common_line))
     back = _text_line(_read_small(os.path.join(admin, "gitdir")))
@@ -196,7 +244,7 @@ def _from_config(ctx: Context, common: str) -> list[tuple[str, str]]:
     hits = []
     for rid in sorted(ctx.config.repos):
         clone = ctx.config.repo(rid).clone
-        if clone and _same(os.path.join(clone, ".git"), common):
+        if clone and (c := clone_common(clone)) is not None and _same(c, common):
             hits.append((rid, clone))
     return hits
 
@@ -261,6 +309,15 @@ def identify(ctx: Context) -> Found:
     return Found(repo, where.common)
 
 
-def same_clone(found: Found, common_dir: str) -> bool:
+def clone_common(clone: str) -> str | None:
+    """The common git dir of a clone, resolved as for the current directory (None: not a repo)."""
+    try:
+        return _find(os.path.realpath(clone)).common
+    except WtctlError:
+        return None
+
+
+def same_clone(found: Found, clone_path: str) -> bool:
     """Whether clone resolution found the clone the caller stands in."""
-    return _same(found.common, common_dir)
+    common = clone_common(clone_path)
+    return common is not None and _same(found.common, common)

@@ -82,9 +82,9 @@ def test_unconfigured_repo_found_by_origin_url(w: CW, capsys, monkeypatch) -> No
     w.top["search_depth"] = 2
     monkeypatch.chdir(w.clone)
     r = here_create(w, capsys, "--no-bootstrap")
-    assert r.code in (0, 12), (r.out, r.err)  # the id was found; the fetch itself may not work
-    if r.code == 12:
-        assert "no usable 'origin'" not in r.json()["error"]["message"]
+    # the id was found (not "no usable origin"); the configured clone is another one: exit 12
+    err(r, 12, "fetch_failed")
+    assert not (w.tmp / "clone2").exists()
 
 
 def test_recorded_clone_gives_the_id(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
@@ -257,19 +257,22 @@ def test_dotgit_file_with_garbage(w: CW, capsys, monkeypatch, tmp_path: Path) ->
         b"gitdir: \xff\xfe\n",
         b"gitdir: a\nb\n",
     ):
-        d = tmp_path / f"g{len(body)}"
+        d = w.clone / f"g{len(body)}"
         d.mkdir(exist_ok=True)
         (d / ".git").write_bytes(body)
         monkeypatch.chdir(d)
         err(here_create(w, capsys), 10, "not_found")
     no_worktrees(w)
+    assert not (w.clone / ".git" / "worktrees").exists()
 
 
 def test_dotgit_directory_that_is_not_a_repo(w: CW, capsys, monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
-    d = tmp_path / "empty"
+    d = w.clone / "trick"
     (d / ".git").mkdir(parents=True)
     monkeypatch.chdir(d)
     err(here_create(w, capsys), 10, "not_found")
+    no_worktrees(w)
+    assert not (w.clone / ".git" / "worktrees").exists()
 
 
 def test_moved_clone_is_not_substituted(w: CW, capsys, monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
@@ -279,7 +282,7 @@ def test_moved_clone_is_not_substituted(w: CW, capsys, monkeypatch, tmp_path: Pa
     w.g(["clone", "-q", str(w.remote), str(w.clone)], tmp_path)
     monkeypatch.chdir(moved)
     r = here_create(w, capsys)
-    assert r.code in (10, 12), (r.out, r.err)
+    err(r, 12, "remote_mismatch")
     assert not (w.clone / ".git" / "worktrees").exists()
     assert not (moved / ".git" / "worktrees").exists()
 
@@ -314,3 +317,77 @@ def test_no_remote_repo_from_main_and_subdirectory(nr: NR, monkeypatch) -> None:
         assert r.json()["record"]["repo"] == LOCAL
         assert r.json()["record"]["fetch_url"] is None
     nr.no_network()
+
+
+# -- round 1 fixes -------------------------------------------------------------------------------
+
+
+def test_auto_clone_never_clones_for_here(w: CW, capsys, monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
+    other = tmp_path / "other"
+    w.g(["clone", "-q", str(w.remote), str(other)], tmp_path)
+    w.g(["remote", "set-url", "origin", "https://example.test/org/repo.git"], other)
+    missing = tmp_path / "missing"
+    w.repo_cfg = {"clone": str(missing), "clone_url": str(w.remote), "auto_clone": True}
+    monkeypatch.chdir(other)
+    for argv in (["create", "--here"], ["--dry-run", "create", "--here"]):
+        r = w.cli(capsys, *argv)
+        assert r.code in (10, 12), (r.out, r.err)
+    assert not missing.exists()
+    no_worktrees(w)
+
+
+def test_forged_gitdir_without_commondir_is_refused(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
+    d = w.tmp / "elsewhere"
+    d.mkdir()
+    (d / ".git").write_text(f"gitdir: {w.clone.resolve()}/.git\n")
+    monkeypatch.chdir(d)
+    err(here_create(w, capsys), 10, "not_found")
+    no_worktrees(w)
+    assert not (w.clone / ".git" / "worktrees").exists()
+
+
+def test_separate_git_dir_clone_is_identified(w: CW, capsys, monkeypatch, tmp_path: Path) -> None:  # noqa: ANN001
+    from wtctl import here
+
+    sep = tmp_path / "sep"
+    gd = tmp_path / "sep.git"
+    w.g(["clone", "-q", "--separate-git-dir", str(gd), str(w.remote), str(sep)], tmp_path)
+    assert (sep / ".git").is_file()
+    # the clone's common dir is resolved through the `.git` file, for the configured-clone
+    # comparison as for the current directory
+    assert here.clone_common(str(sep)) == str(gd.resolve())
+    assert here._find(str(sep.resolve())).common == str(gd.resolve())
+    # clone resolution itself only uses a clone with a `.git` directory: nothing is created
+    w.repo_cfg = {**w.repo_cfg, "clone": str(sep)}
+    monkeypatch.chdir(sep)
+    err(here_create(w, capsys), 12, "remote_mismatch")
+    no_worktrees(w)
+
+
+def test_submodule_and_separate_git_dir_are_found(w: CW, tmp_path: Path) -> None:
+    from wtctl import here
+
+    parent = tmp_path / "parent"
+    parent.mkdir()
+    w.g(["init", "-q", "-b", "main"], parent)
+    add = ["-c", "protocol.file.allow=always", "submodule", "add", "-q", str(w.remote), "sub"]
+    w.g(add, parent)
+    found = here._find(str((parent / "sub").resolve()))
+    assert found.top == str((parent / "sub").resolve())
+    assert found.common == str((parent / ".git" / "modules" / "sub").resolve())
+
+
+def test_bare_repo_nested_under_a_clone_is_refused(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
+    bare = w.clone / "nested.git"
+    w.g(["init", "-q", "--bare", str(bare)], w.tmp)
+    for d in (bare, bare / "refs"):
+        monkeypatch.chdir(d)
+        err(here_create(w, capsys), 10, "not_found")
+    no_worktrees(w)
+
+
+def test_inside_the_dotgit_directory_is_refused(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
+    for d in (w.clone / ".git", w.clone / ".git" / "refs"):
+        monkeypatch.chdir(d)
+        err(here_create(w, capsys), 10, "not_found")
+    no_worktrees(w)
