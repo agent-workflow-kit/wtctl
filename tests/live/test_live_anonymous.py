@@ -44,8 +44,10 @@ def test_fetch_an_unadvertised_sha(key: str, tmp_path: Path, record_property: Re
 @pytest.mark.parametrize("key", FORGE_PARAMS)
 def test_strict_fsck_accepts_legitimate_old_history(key: str, tmp_path: Path) -> None:
     """``fetch.fsckObjects=true`` must not refuse the real full history of a long-lived
-    repository (git's fsck reports old-style commits and trees as warnings only). Fetches the
-    whole history of the public repository."""
+    repository. This passes only for a project whose history is clean under ``git fsck --strict``:
+    plain ``git fsck`` warns about a zero-padded file mode (``zeroPaddedFilemode``) but a transfer
+    refuses it (docs/live-testing.md, Strict fsck). Fetches the whole history of the public
+    repository."""
     w = worlds.public_world(tmp_path, FORGES[key])
     sc.full_history_strict(w)
 

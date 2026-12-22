@@ -871,6 +871,31 @@ def _auth_lines(err: str) -> list[str]:
     return [ln for ln in _stderr_lines(err) if not ln.startswith(_SERVER_TEXT_PREFIXES)]
 
 
+# git prints a refused object as ``error: object <40 or 64 hex>: <msg-id>: <text>`` (fetch,
+# index-pack). The id is a camelCase word; nothing else is taken from the line.
+_FSCK_LINE = re.compile(r"error: object [0-9a-f]{40,64}: ([A-Za-z]{3,40}): ")
+
+FSCK_REMEDY = (
+    "git refuses this object under strict fsck, which wtctl always uses for objects it receives. "
+    "Check the repository with `git fsck --strict`; rewrite the offending history or use a "
+    "repository whose full history passes it"
+)
+
+
+def fsck_hint(err: str) -> tuple[str, str] | None:
+    """``(fsck message id, remedy)`` when git's stderr names an fsck error, else ``None``.
+
+    Only a line that starts with ``error: object <sha>: <id>: `` counts, so a ``remote:`` line
+    (text the server chose) never names an id. The result carries no text of git's own besides
+    the id, so it cannot hold a URL or a credential.
+    """
+    for line in _stderr_lines(err):
+        m = _FSCK_LINE.match(line)
+        if m:
+            return m.group(1), FSCK_REMEDY
+    return None
+
+
 def classify_fetch(result: GitResult) -> FetchOutcome:
     """Classify one network git call by exit status and stderr (``LC_ALL=C`` is set)."""
     if result.timed_out:
@@ -955,8 +980,13 @@ def outcome_error(
         tail = lines[0][:200]
     else:
         tail = lines[-1][:200] if lines else "no output"
-    details = {"cause": cause} if cause else None
+    details: dict[str, str] | None = {"cause": cause} if cause else None
     message = f"git failed ({'timed out' if cause == 'timeout' else tail})"
+    hint = fsck_hint(result.err) if cause is None else None
+    if hint:
+        fsck_id, remedy = hint
+        message = f"{message}: fsck {fsck_id}: {remedy}"
+        details = {"fsck_id": fsck_id, "hint": remedy}
     if details:
         return WtctlError(failure_code, message, details=details)
     return WtctlError(failure_code, message)

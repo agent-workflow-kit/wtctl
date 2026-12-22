@@ -42,7 +42,7 @@ from .credentials import (
 from .errors import WtctlError
 from .gateway import GitResult
 from .gitsetup import private_dir
-from .hardgit import Git, classify_fetch, fetch_with_retries, outcome_error
+from .hardgit import Git, classify_fetch, fetch_with_retries, fsck_hint, outcome_error
 from .mirror import OWNED_KEYS, Mirror, mirror_url
 from .state import Lease
 
@@ -84,7 +84,15 @@ def _checked(result: GitResult, what: str) -> GitResult:
     if result.output_limit:
         raise _fail(f"{what} produced more output than the limit")
     if result.returncode != 0:
-        raise _fail(f"{what} failed (exit {result.returncode}): {_tail(result)}")
+        message = f"{what} failed (exit {result.returncode}): {_tail(result)}"
+        hint = fsck_hint(result.err)
+        if hint:
+            fsck_id, remedy = hint
+            raise _fail(
+                f"{message}: fsck {fsck_id}: {remedy}",
+                details={"fsck_id": fsck_id, "hint": remedy},
+            )
+        raise _fail(message)
     return result
 
 
