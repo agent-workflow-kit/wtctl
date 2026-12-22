@@ -30,6 +30,7 @@ from . import (
     reconcile_strays,
     removal_delete,
     removal_integrity,
+    setupscripts,
     unwind,
     worktrees,
 )
@@ -148,6 +149,7 @@ class Reconciler:
         vanished = self.state.records(object_type="throwaway", states=("active", "partial"))
         self.each(vanished, ("active", "partial"), self.throwaway)
         self.tombstones()
+        self.held()
         self.strays()
 
     def result(self, *, already_running: bool) -> Result:
@@ -336,7 +338,7 @@ class Reconciler:
             current, "creating", "active", "adopt_after_crash",
             baseline_digest=baseline.digest, baseline_items=baselinesvc.item_rows(baseline),
             bootstrap_state="interrupted",
-            # a setup that was cut off: never `reused` (TODO(#133): reservation_held reporting);
+            # a setup that was cut off: never `reused` (reported as reservation_held once it is not live);
             # in the same transaction as the move, so a crash cannot leave `active` and `pending`
             setup_state_if_pending="interrupted",
         )  # fmt: skip
@@ -686,6 +688,9 @@ class Reconciler:
         cutoff = self.state.timestamp_before(days * 86400)
         for rec in self.state.expired_tombstones(cutoff):
             if self.dry or self.state.delete_tombstone(rec["id"], cutoff=cutoff):
+                if not self.dry and self.state.reservation(rec["id"]) is None:
+                    with contextlib.suppress(Exception):  # the logs outlive the tombstone only
+                        setupscripts.remove_logs(rec["id"])  # while a reservation is held
                 self.changes.append(
                     {
                         "id": rec["id"],
@@ -694,6 +699,21 @@ class Reconciler:
                         "action": "tombstone_delete",
                     }
                 )
+
+    def held(self) -> None:
+        """Reserved values whose record is not live: no teardown ran (a worktree deleted by hand,
+        a forgotten or gone record), it failed, or it was skipped. Reported on every run until a
+        human cleans up and runs ``release``; never released here."""
+        for rid, res in self.state.reservations_not_live():
+            self.report(
+                "reservation_held",
+                id=rid,
+                repo=res["repo"],
+                path=res["path"],
+                teardown=res["teardown"],
+                values=res["values"],
+                commands=res["commands"],
+            )
 
     def strays(self) -> None:
         live = self.state.records(object_type="throwaway", states=("creating", "active", "partial"))

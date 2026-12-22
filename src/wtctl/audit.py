@@ -77,6 +77,7 @@ LOG_EVENTS = (
     "cron",
     "fetch",
     "hook",
+    "release",
 )
 LOG_LEVELS = ("info", "warn", "error")
 AUDIT_ACTIONS = (
@@ -86,6 +87,7 @@ AUDIT_ACTIONS = (
     "adopt",
     "clone_accept",
     "admin_entry_delete",
+    "release_values",
 )
 AUDIT_RESULTS = ("ok", "error")
 # Exactly the keys of `inputs` per action (schemas/audit.json: additionalProperties false).
@@ -96,6 +98,7 @@ AUDIT_INPUTS: Mapping[str, frozenset[str]] = {
     "adopt": frozenset({"path", "baseline_digest", "holder"}),
     "clone_accept": frozenset({"repo", "clone_path", "anchors"}),
     "admin_entry_delete": frozenset({"admin_entry", "head", "branch", "tip"}),
+    "release_values": frozenset({"repo", "variables"}),
 }
 
 # Keys that only a local-mode removal adds (Local mode, JSON compatibility): the base ref that

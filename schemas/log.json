@@ -35,7 +35,8 @@
         "label",
         "cron",
         "fetch",
-        "hook"
+        "hook",
+        "release"
       ]
     },
     "id": {

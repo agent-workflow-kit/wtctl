@@ -59,7 +59,8 @@
         "baseline_accept",
         "adopt",
         "clone_accept",
-        "admin_entry_delete"
+        "admin_entry_delete",
+        "release_values"
       ]
     },
     "inputs": {
@@ -390,6 +391,39 @@
               "head",
               "branch",
               "tip"
+            ]
+          }
+        }
+      }
+    },
+    {
+      "if": {
+        "properties": {
+          "action": {
+            "const": "release_values"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "inputs": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "$ref": "defs.json#/$defs/repo_id"
+              },
+              "variables": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "description": "The variable names whose values were released; never the values."
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "repo",
+              "variables"
             ]
           }
         }
