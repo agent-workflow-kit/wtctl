@@ -404,11 +404,13 @@ def test_a_pointer_mismatch_is_not_re_accepted(w: CW, capsys) -> None:  # noqa: 
 
 def test_accept_runs_the_post_hook_with_the_items(w: CW, capsys) -> None:  # noqa: ANN001
     out = w.tmp / "payload.json"
-    hook = script(w.tmp / "hook.sh", f"cat > {out}")
+    envout = w.tmp / "env.txt"
+    hook = script(w.tmp / "hook.sh", f"cat > {out}\necho $WTCTL_PATH $WTCTL_REPO > {envout}")
     w.top["hooks"] = {"post-baseline-accept": [{"cmd": hook}]}
     rec = made(w, capsys)
     w.g(["config", "core.hooksPath", "/x"])
     good_accept(accept(w, capsys, rec["id"], "--yes"))
+    assert envout.read_text().split() == [rec["path"], rec["repo"]]
     payload = json.loads(out.read_text())
     validate("wtctl/hooks/post-baseline-accept.json", payload)
     assert payload["actor"] == "human:tester" and payload["items"]

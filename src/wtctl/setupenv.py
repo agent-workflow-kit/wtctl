@@ -123,6 +123,19 @@ def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assign
     return found
 
 
+def assigned_names(texts: Iterable[str]) -> list[str]:
+    """Every name that some assignment line of ``texts`` assigns (the line shape of
+    :data:`_NAME_AT_START`; a comment never matches), sorted. A script's environment drops these
+    names so that a caller that has the main checkout's env loaded does not hand them on."""
+    found: set[str] = set()
+    for text in texts:
+        for line in _lines(text):
+            m = _NAME_AT_START.match(line)
+            if m is not None:
+                found.add(m.group("name"))
+    return sorted(found)
+
+
 def lines_embedding(text: str, value: str, names: Collection[str]) -> bool:
     """Whether a line other than a comment and the line of a listed name contains ``value``."""
     if not value:

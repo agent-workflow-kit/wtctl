@@ -498,7 +498,13 @@ class Remover:
             decision_ids=list(self.ctx.decision_ids),
         )
         env = hooks.hook_env(
-            self.config, os.environ, hook="pre-remove", object_id=rec["id"], object_type="worktree"
+            self.config,
+            os.environ,
+            hook="pre-remove",
+            object_id=rec["id"],
+            object_type="worktree",
+            path=rec["path"],
+            repo=rec["repo"],
         )
         specs = hooks.configured_hooks(
             self.config, "pre-remove", self.o.hook_flags.get("pre-remove", [])
@@ -1269,7 +1275,7 @@ class Remover:
         )
         env = hooks.hook_env(
             self.config, os.environ, hook="post-remove", object_id=removed["id"],
-            object_type="worktree",
+            object_type="worktree", path=removed["path"], repo=removed["repo"],
         )  # fmt: skip
         specs = hooks.configured_hooks(
             self.config, "post-remove", self.o.hook_flags.get("post-remove", [])

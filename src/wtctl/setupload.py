@@ -12,8 +12,9 @@ holds only those ``.gitignore`` files.
 
 Nothing here runs a script or writes outside a private directory that is removed again.
 
-Seams: the env files are read and written by ``setupenv``; TODO(#130) running scripts (the blobs
-read here are for their saved copies), TODO(#131) teardown.
+Seams: the env files are read and written by ``setupenv`` and the scripts are run by
+``setupscripts`` (the script blobs read here are its ``pre-create`` copy and the saved copies kept
+with the reservation); TODO(#131) teardown.
 """
 
 from __future__ import annotations
@@ -45,6 +46,7 @@ MAX_GITIGNORE_BYTES = 1024 * 1024
 GIT_TIMEOUT_S = 60
 COMMITTED_NAME = ".worktree"
 SCRIPT_EVENTS_FROM_COMMIT = ("pre-create", "post-remove")  # the others come from the worktree
+SCRIPT_EVENTS_SAVED = ("pre-remove",)  # also saved at create, for a record without a usable tree
 
 CAUSE_DECLARATION = "setup_declaration"
 CAUSE_ENV_FILE = "env_file"
@@ -68,7 +70,8 @@ class SetupError(Exception):
 @dataclass(frozen=True)
 class ScriptFile:
     path: str  # relative path in the commit
-    blob: str  # the blob's object id; its bytes are not read here
+    blob: str  # the blob's object id
+    data: bytes = b""  # the blob's bytes (at most 1 MiB), read at load
 
 
 @dataclass
@@ -76,7 +79,7 @@ class LoadedSetup:
     declaration: SetupDeclaration
     source: str  # "repos.<id>.setup.declaration" or ".worktree"
     commit: str
-    # todo(#130): read and save script blobs (their saved copies are kept with the reservation)
+    # pre-create and post-remove (and pre-remove when the commit has it): the blobs of the commit
     script_files: dict[str, ScriptFile] = field(default_factory=dict)
 
 
@@ -213,8 +216,10 @@ def read_committed(tree: CommitTree) -> bytes | None:
 
 def read_script_files(tree: CommitTree, decl: SetupDeclaration) -> dict[str, ScriptFile]:
     """The commit's blob of every ``pre-create`` and ``post-remove`` script whose ``run[0]`` is a
-    relative path with a ``/``: a regular file of at most 1 MiB, never a symlink. Only the
-    lookup, the type and the size are checked; the bytes are read by #130."""
+    relative path with a ``/``: a regular file of at most 1 MiB, never a symlink; its bytes are
+    read here (``pre-create`` runs from them, ``post-remove`` is saved with the reservation). A
+    ``pre-remove`` script is saved the same way when the commit has it as a regular file (the
+    worktree's own file is the one that runs while the worktree is usable)."""
     found: dict[str, ScriptFile] = {}
     for event in SCRIPT_EVENTS_FROM_COMMIT:
         script = decl.scripts_by_event().get(event)
@@ -229,9 +234,22 @@ def read_script_files(tree: CommitTree, decl: SetupDeclaration) -> dict[str, Scr
                 f"scripts.{event}.run[0] ({_shown(script.run[0])}) is not a regular file of the "
                 "commit"
             )
-        tree.check_size(entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION)
-        # todo(#130): read and save script blobs
-        found[event] = ScriptFile(rel, entry.sha)
+        data = tree.blob(entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION)
+        found[event] = ScriptFile(rel, entry.sha, data)
+    for event in SCRIPT_EVENTS_SAVED:
+        script = decl.scripts_by_event().get(event)
+        rel = script_path(script.run[0]) if script is not None else None
+        entry = tree.lookup(rel) if rel else None
+        if rel and entry is not None and entry.kind == "blob" and entry.mode in _REGULAR:
+            try:
+                data = tree.blob(
+                    entry.sha, MAX_SCRIPT_BYTES, f"scripts.{event}.run[0]", CAUSE_DECLARATION
+                )
+            except SetupError as exc:
+                if exc.cause == CAUSE_UNREADABLE:
+                    raise
+                continue  # too large: read leniently, no copy (the worktree's own file runs)
+            found[event] = ScriptFile(rel, entry.sha, data)
     return found
 
 
