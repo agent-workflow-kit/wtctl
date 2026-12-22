@@ -367,7 +367,12 @@ def test_the_child_environment_keeps_isolation_over_a_token_named_like_it(tmp_pa
      (["env", "gh", "auth", "token"], False), (["xargs", "echo"], False),
      (["python3", "-c", "x"], False), (["/usr/bin/python3.12", "x"], False),
      (["perl", "-e", "1"], False), (["ruby", "-e", "1"], False), (["node", "-e", "1"], False),
-     (["busybox", "sh"], False)],
+     (["busybox", "sh"], False),
+     (["glab ", "config", "set", "token", "x"], False),
+     (["glab.", "config", "set", "token", "x"], False),
+     (["gh.exe.exe", "repo", "delete"], False),
+     (["pwsh", "-c", "x"], False), (["cmd.exe", "/c", "x"], False),
+     (["powershell", "-c", "x"], False), (["PowerShell.exe", "-c", "x"], False)],
 )  # fmt: skip
 def test_a_forge_cli_token_command_may_only_print_the_token(argv: list[str], ok: bool) -> None:
     env = {GITHUB.var("TOKEN_COMMAND"): json.dumps(argv)}

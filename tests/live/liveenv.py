@@ -128,8 +128,11 @@ _RESERVED_ENV_RE = re.compile(
 ALLOWED_TOKEN_COMMAND_CLIS = frozenset({"gh", "glab"})
 # Programs that run whatever they are given: never a token command (``sh -c ...`` and the like).
 REFUSED_TOKEN_COMMAND_PROGRAMS = frozenset(
-    {"sh", "bash", "zsh", "dash", "env", "xargs", "perl", "ruby", "node", "busybox"}
-)
+    {
+        "sh", "bash", "zsh", "dash", "env", "xargs", "perl", "ruby", "node", "busybox",
+        "pwsh", "powershell", "cmd",
+    }
+)  # fmt: skip
 
 
 def getenv(name: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -203,6 +206,19 @@ def _program_name(argv0: str) -> str:
     return name.removesuffix(".exe")
 
 
+def _is_near_miss_of_a_forge_cli(argv0: str) -> bool:
+    """Whether the name only resolves to ``gh``/``glab`` because the OS ignores trailing dots,
+    spaces or repeated ``.exe`` (``glab.``, ``glab ``, ``gh.exe.exe``)."""
+    raw = argv0.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    name = raw
+    while True:
+        stripped = name.rstrip(" .").removesuffix(".exe")
+        if stripped == name:
+            break
+        name = stripped
+    return name in ALLOWED_TOKEN_COMMAND_CLIS and raw not in {name, name + ".exe"}
+
+
 def _valid_token_host(value: str) -> bool:
     return value == "{host}" or _TOKEN_HOST.fullmatch(value) is not None
 
@@ -216,6 +232,8 @@ def token_command_is_read_only(argv: list[str]) -> bool:
     ``xargs``, ``python*``, ...) are refused outright, whatever the case or ``.exe`` suffix.
     Any other program (a password manager's ``show``) is not vetted."""
     program = _program_name(argv[0])
+    if _is_near_miss_of_a_forge_cli(argv[0]):
+        return False
     if program in REFUSED_TOKEN_COMMAND_PROGRAMS or program.startswith("python"):
         return False
     if program not in ALLOWED_TOKEN_COMMAND_CLIS:
