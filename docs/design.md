@@ -463,7 +463,7 @@ Rows with one run are a single sample. The 56.7 s maximum of the `create` with b
 ## Dependencies
 
 - Runtime: Python 3.12+, `pyyaml` (config; the standard library has no YAML parser, and the loader refuses anchors, aliases, duplicate keys and deep nesting), `pydantic` (config validation: the models mirror `schemas/config.json`, and a test checks both accept and reject the same values; `jsonschema` is test-only); git 2.34+; on macOS, `lsof` (in-use detection, optional).
-- Test-only: `pytest`, `jsonschema` and `referencing`. The last two validate every golden `--json` output and hook payload against `schemas/` with a registry keyed by each schema's `$id`; the schemas use `$ref` across files and `if`/`then` conditions that a hand-written check would not cover. They are not imported by the package.
+- Test-only: `pytest`, `pytest-xdist` (runs the suite in a bounded number of worker processes, `make test` uses 4: the suite is CPU-bound on git subprocesses and runs about 3x faster; every test already has a private tmp dir and HOME), `jsonschema` and `referencing`. The last two validate every golden `--json` output and hook payload against `schemas/` with a registry keyed by each schema's `$id`; the schemas use `$ref` across files and `if`/`then` conditions that a hand-written check would not cover. They are not imported by the package.
 - No awkit tool dependencies. git is called directly (binding A to a third-party CLI); no git library (`GitPython`, `pygit2`) is used, because the hardened invocation must control git's environment and arguments exactly.
 
 ## Testing
