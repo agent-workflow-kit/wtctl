@@ -80,6 +80,7 @@ The reserved awkit codes only (0, 1, 2, 10, 11, 12, 13, 20, 21; no tool-specific
 ## Config, hooks and environment
 
 - Config: `~/.config/wtctl/config.yaml` plus `config.d/*.yaml`; every key with its default in [config.example.yaml](config.example.yaml); per-repo overrides under `repos.<repo-id>`.
+- Worktree setup (per-worktree ports, database and container names, with seed and teardown scripts): [guide](docs/setup-guide.md), [interface](docs/interface.md#worktree-setup).
 - Hooks: `pre-create`, `post-create`, `pre-remove`, `post-remove`, `post-reconcile`, `post-baseline-accept` ([Hooks](docs/interface.md#hooks)).
 - Unattended use (a hook or script with no terminal: actor, holder, `--yes`, exit codes, refusals only a person clears): [Unattended use](docs/interface.md#unattended).
 - Locations: everything wtctl creates for you to work in is under `root` (default `~/wtctl`): `worktrees/`, `throwaway/`, `clones/`, each overridable ([Locations](docs/interface.md#locations)). They stay outside hidden home directories so isolated Claude sessions can run there.
@@ -107,6 +108,7 @@ uv tool install git+https://github.com/agent-workflow-kit/wtctl
 ## Documentation
 
 - [Interface](docs/interface.md) (normative), [design](docs/design.md), [plan](docs/plan.md)
+- [Guide: moving a project's values into env](docs/setup-guide.md) (worktree setup)
 - [awkit architecture](../awkit-docs/architecture.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/architecture.md))
 - [awkit tool design guide](../awkit-docs/design-guide.md) ([published](https://github.com/agent-workflow-kit/awkit-docs/blob/main/design-guide.md))
 
