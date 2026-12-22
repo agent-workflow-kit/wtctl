@@ -8,7 +8,6 @@ also says why. git is isolated from the user's config by the ``private_home`` fi
 
 from __future__ import annotations
 
-import json
 from typing import Any
 
 import pytest
@@ -50,15 +49,6 @@ def test_a_clean_tree_is_not_refused(w: TW, source: str) -> None:  # noqa: F811
     assert w.made("--source", source, ref=sha)
 
 
-@pytest.mark.parametrize("source", SOURCES)
-def test_the_refusal_carries_no_credential_or_url(w: TW, source: str) -> None:  # noqa: F811
-    err = refused(w, source)
-    text = json.dumps(err)
-    assert "://" not in err["details"]["hint"]
-    assert str(w.remote) not in err["details"]["hint"]
-    assert "token" not in text.lower() and "password" not in text.lower()
-
-
 def test_a_fetch_failure_without_an_fsck_error_has_no_fsck_members() -> None:
     from wtctl.hardgit import fsck_hint
 
@@ -79,3 +69,96 @@ def test_the_id_is_read_only_from_a_git_fsck_line() -> None:
     assert fsck_hint("remote: error: object " + "a" * 40 + ": hasDot: contains '.'\n") is None
     # an id must be a bare word; control characters and injected text are refused
     assert fsck_hint("error: object " + "a" * 40 + ": bad id\x1b[31m: x\n") is None
+
+
+ID_LINE = "error: object " + "a" * 40 + ": zeroPaddedFilemode: contains zero-padded file modes\n"
+
+
+def _failed(stderr: str, rc: int = 128, **kw: Any) -> Any:
+    from wtctl.gateway import GitResult
+
+    return GitResult(rc, b"", stderr.encode(), **kw)
+
+
+def _error(stderr: str, code: str = "fetch_failed", rc: int = 128, **kw: Any) -> Any:
+    from wtctl.hardgit import classify_fetch, outcome_error
+
+    r = _failed(stderr, rc, **kw)
+    return outcome_error(classify_fetch(r), r, failure_code=code)
+
+
+def test_the_refusal_carries_no_credential_or_url() -> None:
+    err = _error(ID_LINE + "fatal: unable to access 'https://user:tok@host/x.git/': failed\n")
+    assert err is not None
+    text = repr(err.fields)
+    assert err.fields["details"]["fsck_id"] == "zeroPaddedFilemode"
+    assert "tok" not in text and "://" not in text and "user" not in text
+
+
+@pytest.mark.parametrize("code", ["fetch_failed", "clone_failed"])
+def test_a_clone_refusal_carries_the_id_too(code: str) -> None:
+    err = _error(ID_LINE + "fatal: fsck error in packed object\n", code=code)
+    assert err.code == code
+    assert err.fields["details"]["fsck_id"] == "zeroPaddedFilemode"
+    assert "git fsck --strict" in err.fields["details"]["hint"]
+
+
+def test_a_timeout_wins_over_an_fsck_line() -> None:
+    err = _error(ID_LINE, timed_out=True)
+    assert err.fields["details"] == {"cause": "timeout"}
+
+
+def test_a_network_failure_has_no_fsck_members() -> None:
+    err = _error("fatal: unable to access 'https://h/x': Could not resolve host: h\n")
+    assert err.fields["details"] == {"cause": "network_unreachable"}
+
+
+@pytest.mark.parametrize(
+    "injected, code",
+    [
+        ("fatal: Authentication failed for 'x'\n", "fetch_failed"),
+        ("fatal: unable to access 'x': Could not resolve host: h\n", "fetch_failed"),
+    ],
+)
+def test_an_injected_line_cannot_hide_a_real_fsck_refusal(injected: str, code: str) -> None:
+    err = _error(ID_LINE + injected)
+    assert err.code == code
+    assert err.fields["details"]["fsck_id"] == "zeroPaddedFilemode"
+    assert "cause" not in err.fields["details"]
+
+
+def test_a_checked_failure_without_an_id_line_has_no_fsck_id() -> None:
+    from wtctl.errors import WtctlError
+    from wtctl.packs import _checked
+
+    with pytest.raises(WtctlError) as ei:
+        _checked(_failed("fatal: bad pack header\n", 128), "git index-pack")
+    assert "fsck_id" not in (ei.value.fields.get("details") or {})
+    with pytest.raises(WtctlError) as ei:
+        _checked(_failed(ID_LINE, 128), "git index-pack")
+    assert ei.value.fields["details"]["fsck_id"] == "zeroPaddedFilemode"
+
+
+def test_a_cr_overwritten_progress_line_still_names_the_id() -> None:
+    from wtctl.hardgit import fsck_hint
+
+    ok = fsck_hint("Receiving objects:  33%\rerror: object " + "a" * 40 + ": hasDot: x\n")
+    assert ok is not None and ok[0] == "hasDot"
+    # server text stays excluded even with a CR inside it
+    assert fsck_hint("remote: x\rerror: object " + "a" * 40 + ": hasDot: x\n") is None
+
+
+def test_the_sha_is_40_or_64_hex_digits() -> None:
+    from wtctl.hardgit import fsck_hint
+
+    for n, expect in ((40, True), (64, True), (41, False), (63, False), (65, False)):
+        got = fsck_hint("error: object " + "a" * n + ": hasDot: x\n")
+        assert (got is not None) is expect, n
+
+
+@pytest.mark.parametrize("msg_id", ["gitmodulesUrl", "duplicateEntries"])
+def test_an_error_severity_id_gets_the_hint(msg_id: str) -> None:
+    from wtctl.hardgit import fsck_hint
+
+    got = fsck_hint("error: object " + "b" * 40 + f": {msg_id}: text\n")
+    assert got is not None and got[0] == msg_id

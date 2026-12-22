@@ -59,7 +59,7 @@ in that temporary directory and are removed with it.
   commits, at least 8 commits and years of history (the strict-fsck test wants real old history,
   and its full history must pass `git fsck --strict`: plain `git fsck` only warns about some old
   objects (a zero-padded file mode, `zeroPaddedFilemode`, is the known one) but every wtctl
-  transfer treats them as errors and refuses the repository, see
+  throwaway transfer treats them as errors and refuses the repository, see
   [Strict fsck](#strict-fsck); run `git clone --mirror <url> x.git && git -C x.git fsck --strict`
   once before you choose it; and the unadvertised-sha test needs a commit six back from the tip that no branch or tag
   points at; only branches and tags are listed (`ls-remote --heads --tags`), so a commit that only
@@ -183,9 +183,9 @@ lfs smudge / pointer / planted keys: ...
 
 ## Strict fsck
 
-Every object wtctl receives is checked with git's transfer fsck: `fetch.fsckObjects=true` for a
-fetch, `index-pack --fsck-objects` for a pack and `index-pack --strict` for a local transfer into a
-throwaway. All three use git's strict severities, which turn the message ids that plain `git fsck`
+A throwaway fetch (`fetch.fsckObjects=true`), a range pack (`index-pack --fsck-objects`) and a
+local transfer into a throwaway (`index-pack --strict`) check what they receive; mirror fetches and
+clones run no fsck. All three use git's strict severities, which turn the message ids that plain `git fsck`
 reports as warnings into errors. Measured with git 2.56 (a tree with `0100644` as a file mode:
 `git fsck` warns, `git fsck --strict`, `fetch --fsck-objects` and both `index-pack` forms exit
 non-zero with `error: object <sha>: zeroPaddedFilemode: contains zero-padded file modes`).
@@ -196,10 +196,11 @@ fsck` (git 2.56; older git knows a subset): `zeroPaddedFilemode`, `emptyName`, `
 objects: `zeroPaddedFilemode`, `hasDot`, `hasDotdot` and `hasDotgit`. The rest are taken from the
 git manual. Ids that `git help fsck` marks INFO (for example `badTagName`) stay informational.
 
-Such a repository, old history with zero-padded modes in particular, cannot be fetched or
-transferred by wtctl, and a live run against it fails. The error says which id fired
+Such a repository, old history with zero-padded modes in particular, cannot be fetched into or
+transferred to a throwaway by wtctl, and a live run against it fails. The error says which id fired
 (`details.fsck_id`, also in the message) and a remedy (`details.hint`); `code`, the exit code (12)
 and `details.cause` are the same as for any other failure of that step. Relaxing a message id
 (`fetch.fsck.<msg-id>=warn` and `receive.fsck.<msg-id>`) would accept such history at the cost of
 accepting objects strict fsck calls malformed; wtctl does not do this and has no setting for it, and
-whether to is a maintainer decision (issue #178).
+decided in #178: kept strict, fail closed; revisit if real repositories are refused (file a new
+issue with the repository class and the message id).

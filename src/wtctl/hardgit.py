@@ -872,11 +872,11 @@ def _auth_lines(err: str) -> list[str]:
 
 
 # git prints a refused object as ``error: object <40 or 64 hex>: <msg-id>: <text>`` (fetch,
-# index-pack). The id is a camelCase word; nothing else is taken from the line.
-_FSCK_LINE = re.compile(r"error: object [0-9a-f]{40,64}: ([A-Za-z]{3,40}): ")
+# index-pack; format observed on git 2.56). The id is a camelCase word; nothing else is taken.
+_FSCK_LINE = re.compile(r"error: object (?:[0-9a-f]{40}|[0-9a-f]{64}): ([A-Za-z]{3,40}): ")
 
 FSCK_REMEDY = (
-    "git refuses this object under strict fsck, which wtctl always uses for objects it receives. "
+    "git refuses this object under strict fsck, which wtctl uses for a throwaway transfer. "
     "Check the repository with `git fsck --strict`; rewrite the offending history or use a "
     "repository whose full history passes it"
 )
@@ -890,7 +890,10 @@ def fsck_hint(err: str) -> tuple[str, str] | None:
     the id, so it cannot hold a URL or a credential.
     """
     for line in _stderr_lines(err):
-        m = _FSCK_LINE.match(line)
+        if line.startswith(_SERVER_TEXT_PREFIXES):
+            continue
+        # git redraws progress with a bare ``\r``: the error may follow it on the same line
+        m = _FSCK_LINE.match(line.rsplit("\r", 1)[-1])
         if m:
             return m.group(1), FSCK_REMEDY
     return None
@@ -959,11 +962,14 @@ def outcome_error(
     """
     if outcome.ok:
         return None
-    if outcome.kind is FetchKind.AUTH_REQUIRED:
+    # An fsck line only appears after the transport worked, so it outranks a classified cause
+    # (a hostile repository can echo an unprefixed marker line); a timeout stays a timeout.
+    hint = None if outcome.cause in ("timeout", "prune_incomplete") else fsck_hint(result.err)
+    if outcome.kind is FetchKind.AUTH_REQUIRED and not hint:
         return WtctlError("auth_required", "the remote asked for credentials wtctl does not have")
     if failure_code not in ("fetch_failed", "clone_failed"):
         raise ValueError(failure_code)
-    cause = outcome.cause
+    cause = None if hint else outcome.cause
     if failure_code == "clone_failed" and cause == "prune_incomplete":
         cause = None
     lines = _stderr_lines(result.err.strip()) if result.err.strip() else []
@@ -982,7 +988,6 @@ def outcome_error(
         tail = lines[-1][:200] if lines else "no output"
     details: dict[str, str] | None = {"cause": cause} if cause else None
     message = f"git failed ({'timed out' if cause == 'timeout' else tail})"
-    hint = fsck_hint(result.err) if cause is None else None
     if hint:
         fsck_id, remedy = hint
         message = f"{message}: fsck {fsck_id}: {remedy}"
