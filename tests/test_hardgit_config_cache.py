@@ -429,7 +429,12 @@ def test_a_honored_driver_is_applied_after_the_cache(
     assert final(honored)["filter.lfs.clean"] == "trusted clean"
 
 
-def test_run_with_no_arguments_does_not_fail_on_the_config_check(git: Git, repo: Path) -> None:
-    with pytest.raises(Exception) as e:
-        git.run([], git_dir=repo / ".git", work_tree=repo)
-    assert not isinstance(e.value, IndexError)
+def test_run_with_no_arguments_does_not_fail_on_the_config_check(
+    git: Git, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """``build`` rejects empty arguments, so stub it to reach the ``config`` check in ``run``."""
+    cmd = hardgit.GitCommand([GIT, "--version"], {}, str(repo))
+    monkeypatch.setattr(Git, "build", lambda self, args, **kw: cmd)
+    git._config_cache["sentinel"] = object()  # type: ignore[assignment]
+    git.run([])  # an ``args[0]`` read would raise IndexError here
+    assert "sentinel" in git._config_cache  # not a config write: no cache clear
