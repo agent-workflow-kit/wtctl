@@ -10,6 +10,7 @@ against a real forge is listed in the live-verification issue.
 from __future__ import annotations
 
 import os
+import socket
 from pathlib import Path
 from typing import Any
 
@@ -21,6 +22,7 @@ from tests.schemacheck import validate
 from tests.test_throwaway_hostile import file_, tree_of
 from tests.throwlib import TW, blob, commit_of, leaks, ref, tree_body, write_object
 from wtctl import fetchref
+from wtctl.errors import UsageError
 from wtctl.gateway import GitResult, run_git
 
 FORK_URL = "https://fork.example.net/alice/repo.git"
@@ -316,6 +318,16 @@ BAD_URLS = [
     "https://localhost/a/b.git",
     "https://git.localhost/a/b.git",
     "https://[::1]/a/b.git",
+    "https://0x7f000001/a/b",
+    "https://0x7f.0x0.0x0.0x1/a/b",
+    "https://127.0.0.0x1/a/b",
+    "https://10.0x1/a/b",
+    "https://0xa9fea9fe/a/b",
+    "https://metadata/a/b",
+    "https://a.1/a/b",
+    "https://a.0x1/a/b",
+    "https://a.-b.com/a/b",
+    "https://a-.com/a/b",
     "https://fork.example.net:0/a/b.git",
     "https://fork.example.net:99999/a/b.git",
     "https://exämple.net/a/b.git",
@@ -339,11 +351,46 @@ def test_hostile_urls_are_usage_errors_before_anything_is_created(w: FW, url: st
         "https://fork.example.net:8443/a/b",
         "https://example.test/org/repo",
         "https://a.b.c.example.org/x/y/z.git",
+        "https://1.example.org/x/y",
     ],
 )
 def test_the_url_validator_accepts_the_clone_url_grammar(url: str) -> None:
     out = fetchref.validate_from_url(url)
     assert out.endswith(".git") and "@" not in out
+    host = out[len("https://") :].partition("/")[0].partition(":")[0]
+    with pytest.raises(OSError):  # no inet_aton reading (decimal, octal, hex) makes it an address
+        socket.inet_aton(host)
+
+
+def test_an_explicit_443_is_dropped_from_the_url(w: FW) -> None:
+    assert fetchref.validate_from_url("https://fork.example.net:443/a/b") == (
+        "https://fork.example.net/a/b.git"
+    )
+    assert fetchref.validate_from_url("https://fork.example.net:8443/a/b").startswith(
+        "https://fork.example.net:8443/"
+    )
+    w.runner.mapping["https://fork.example.net/alice/repo.git"] = str(w.fork)
+    data = w.got("refs/heads/pr-branch", url="https://fork.example.net:443/alice/repo.git")
+    assert ":443" not in data["fetched"]["url"]
+    assert all(":443" not in a for argv, _ in w.runner.fetches() for a in argv)
+    assert fetchref.token_applies(fetchref.validate_from_url("https://example.test:443/a/b"), REPO)
+
+
+def test_not_found_is_classified_only_on_git_own_lines(w: FW) -> None:
+    def server_says(err: bytes) -> Any:
+        def run(argv: list[str], **kw: Any) -> GitResult:
+            if "fetch" in argv:
+                return GitResult(128, b"", err)
+            return run_git(argv, **kw)
+
+        return run
+
+    w.git_runner = server_says(b"remote: fatal: couldn't find remote ref x\nfatal: bad\n")
+    assert w.failed(w.fetch_ref("refs/heads/x"), 12)["code"] == "fetch_failed"
+    w.git_runner = server_says(b"remote: not our ref abc\nfatal: unable to access\n")
+    assert w.failed(w.fetch_ref("refs/heads/x"), 12)["code"] == "fetch_failed"
+    w.git_runner = server_says(b"fatal: couldn't find remote ref refs/heads/x\n")
+    assert w.failed(w.fetch_ref("refs/heads/x"), 12)["code"] == "ref_not_found"
 
 
 BAD_REFS = [
@@ -410,6 +457,14 @@ def test_hostile_ref_names_are_usage_errors_before_anything_is_created(w: FW, na
 )
 def test_the_ref_validator_accepts_ordinary_names(name: str) -> None:
     assert fetchref.validate_fetch_ref(name) == name
+
+
+@pytest.mark.parametrize("name", ["A" * 40, "ABCDEF0123" * 4, "a" * 39 + "B"])
+def test_a_non_lowercase_40_hex_ref_is_a_usage_error(w: FW, name: str) -> None:
+    with pytest.raises(UsageError):
+        fetchref.validate_fetch_ref(name)
+    usage(w, w.fetch_ref(name))
+    assert w.runner.fetches() == []
 
 
 def test_a_full_sha_ref_is_accepted_by_the_validator() -> None:

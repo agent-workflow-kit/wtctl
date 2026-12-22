@@ -754,7 +754,10 @@ class ThrowawayCreator:
         outcome = classify_fetch(result)
         err = rejected_token_error(auth, outcome_error(outcome, result))
         if err is not None:
-            if err.code == "fetch_failed" and any(m in result.err for m in NOT_OUR_REF):
+            own = "\n".join(  # a server's own "remote:" lines are not git's answer
+                ln for ln in result.err.splitlines() if not ln.startswith("remote:")
+            )
+            if err.code == "fetch_failed" and any(m in own for m in NOT_OUR_REF):
                 raise WtctlError("ref_not_found", f"the remote does not have commit {ref}")
             raise err
         self._verify()

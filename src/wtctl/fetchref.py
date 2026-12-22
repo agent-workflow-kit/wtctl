@@ -17,7 +17,8 @@ from .worktrees import SHA
 
 MAX_REF = 256
 _REF_FORBIDDEN = re.compile(r"[^\x21-\x7e]|[\\~^:?*\[]")  # non-printable or non-ASCII, or git's set
-_ALL_DIGITS = re.compile(r"[0-9]+")
+_LABEL = re.compile(r"[a-z0-9]([a-z0-9-]*[a-z0-9])?")
+_SHA_ANYCASE = re.compile(r"[0-9a-fA-F]{40}\Z")
 
 
 def validate_fetch_ref(ref: str) -> str:
@@ -26,7 +27,8 @@ def validate_fetch_ref(ref: str) -> str:
     ``git check-ref-format`` rules (no ``..``, ``@{``, trailing ``/``, ``.`` or ``.lock``, no
     component starting with ``.``, none of ``\\ ~ ^ : ? * [``, no whitespace or control character)
     plus: ASCII only, at most 256 characters, no leading ``-`` (an option), ``+`` (a forced
-    refspec) or ``/``, no ``//``. A name like ``refs/pull/7/head`` or a full 40-digit sha passes.
+    refspec) or ``/``, no ``//``. A name like ``refs/pull/7/head`` or a full lowercase 40-digit
+    sha passes (the same sha in another case is refused).
     """
     if not isinstance(ref, str) or not ref:
         raise UsageError("--fetch-ref is empty")
@@ -34,6 +36,8 @@ def validate_fetch_ref(ref: str) -> str:
         raise UsageError(f"--fetch-ref is longer than {MAX_REF} characters")
     if SHA.fullmatch(ref):
         return ref
+    if _SHA_ANYCASE.fullmatch(ref):
+        raise UsageError("--fetch-ref: a full commit id must be lowercase")
     bad = (
         _REF_FORBIDDEN.search(ref)
         or ref[0] in "-+/"
@@ -55,10 +59,11 @@ def validate_from_url(url: str) -> str:
     Only a lowercase ``https://host[:port]/path`` URL of the clone URL grammar of
     :mod:`wtctl.urls`: no userinfo (credentials never go in a URL), no query or fragment, no
     percent-encoding, no whitespace or control character, no leading ``-``, at most 4096
-    characters, and a host that is a DNS name (not an IP address form, not ``localhost``). ``ssh``,
-    scp-like, ``file`` and every helper (``ext::``, ``fd::``) are refused: the fork's URL comes from
-    third-party data, so only the transport that cannot reach a local path or run a program is
-    accepted.
+    characters, and a host that is a dotted DNS name (at least two labels, the last starting with a
+    letter, so no IP address in any numeric form; not ``localhost``). An explicit ``:443`` is
+    dropped. ``ssh``, scp-like, ``file`` and every helper (``ext::``, ``fd::``) are refused: the
+    fork's URL comes from third-party data, so only the transport that cannot reach a local path
+    or run a program is accepted.
     """
     if not isinstance(url, str) or not url:
         raise UsageError("--from-url is empty")
@@ -77,12 +82,19 @@ def validate_from_url(url: str) -> str:
     host = urls.url_host(url)
     assert host is not None
     name = host.partition(":")[0]
+    labels = name.split(".")
     if (
         name == "localhost"
         or name.endswith(".localhost")
-        or _ALL_DIGITS.fullmatch(name.rsplit(".", 1)[-1])
+        or len(labels) < 2
+        or not all(_LABEL.fullmatch(x) for x in labels)
+        or not labels[-1][0].isalpha()
     ):
-        raise UsageError("--from-url names a local or numeric host, which is refused")
+        raise UsageError(
+            "--from-url must name a dotted DNS host (no IP address, single-label or local host)"
+        )
+    if authority.endswith(":443"):  # url_host already treats host:443 as host
+        url = f"https://{authority[:-4]}{rest[len(authority) :]}"
     return mirror_url(urls.fetch_url(url))
 
 
