@@ -31,6 +31,7 @@ MINIMAL: dict[str, list[str]] = {
     "baseline_accept": ["baseline", "accept", SID],
     "adopt": ["adopt", "/x"],
     "forget": ["forget", SID],
+    "release": ["release", SID],
     "locate": ["locate", "example.com/o/r"],
     "clone": ["clone", "example.com/o/r"],
     "export": ["export"],
@@ -163,6 +164,7 @@ def test_dry_run_accepted_where_documented() -> None:
     accepted = {
         "create", "bootstrap", "extract", "baseline_accept", "adopt", "forget", "label_add",
         "label_remove", "clone", "reconcile", "prune", "cron_install", "cron_uninstall", "remove",
+        "release",
     }  # fmt: skip
     assert {c.key for c in COMMANDS if c.dry_run} == accepted
 
@@ -210,6 +212,7 @@ HUMAN_ONLY_COMMANDS = [
     ["baseline", "accept", SID],
     ["bootstrap", SID],
     ["forget", SID],
+    ["release", SID],
 ]
 
 
@@ -225,10 +228,11 @@ def test_human_only_commands_exit_13_without_human_actor(
         assert obj["error"]["code"] == "confirmation_required"
 
 
-# `bootstrap` (#16), `baseline accept` (#17) and `forget` (#18) are implemented: their own tests
-# cover the handlers.
+# `bootstrap` (#16), `baseline accept` (#17), `forget` (#18) and `release` (#133) are
+# implemented: their own tests cover the handlers.
 @pytest.mark.parametrize(
-    "argv", [c for c in HUMAN_ONLY_COMMANDS if c[0] not in ("bootstrap", "baseline", "forget")]
+    "argv",
+    [c for c in HUMAN_ONLY_COMMANDS if c[0] not in ("bootstrap", "baseline", "forget", "release")],
 )
 @pytest.mark.parametrize(
     ("extra", "tty"), [(["--actor", "human:bob"], False), ([], True)], ids=["flag", "tty"]

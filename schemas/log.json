@@ -36,6 +36,7 @@
         "cron",
         "fetch",
         "hook",
+        "release",
         "setup_script"
       ]
     },

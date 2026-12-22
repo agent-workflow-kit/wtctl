@@ -58,6 +58,7 @@ from .gitsetup import open_git, with_filters
 from .hardgit import FETCH_CAUSES, Git
 from .mirror import Mirror, Tips
 from .removal_status import DIRTY, ORDER, UNPUSHED, Status
+from .setupscripts import CopyStore, remove_logs
 from .state import LIVE_STATES, TOMBSTONE_STATES, Record, State, clone_lease, record_lease
 
 REMOVE_HOOKS = ("pre-remove", "post-remove")
@@ -1572,18 +1573,23 @@ class Remover:
         """``post-remove`` runs after the worktree is deleted, from the saved copy in a private
         directory, with the reserved values. It never fails the command: a refusal of the checks
         that need no worktree (``value_in_main``, ``variables_changed``) or a failing script warns,
-        records ``teardown: failed`` and keeps the reservation. TODO(#133): release the
-        reservation after a ``done`` teardown (a never-started one is released here)."""
+        records ``teardown: failed`` and keeps the reservation.
+
+        The reservation is released here only when nothing can still be using its values: setup
+        never started, scripts are disabled, or the whole teardown finished (``done``). A skipped
+        one (``--skip-teardown``, an event dropped from the declaration, a repo no longer opted
+        in), a failed, interrupted or lease-lost one keeps it; ``reconcile`` reports it
+        (``reservation_held``) until a human runs ``release``."""
         td = self.td
         self.td_closed = True
         if td is None:
-            with contextlib.suppress(Exception):  # setup never started: nothing can use values
-                self.state.release_unstarted(self.rid)
+            self._release_without_teardown()
             return
         try:
             if self.o.skip_teardown:
                 self._clear_last_refusal()
                 td.mark_skipped()
+                self._warn_kept("--skip-teardown: no setup script was run")
                 return
             if td.has_post:
                 problem = td.check_post()
@@ -1624,7 +1630,14 @@ class Remover:
                     return
             else:
                 self._clear_last_refusal()
-            td.mark_complete()
+            if self.rlease.lost:  # the record is another invocation's now: write nothing
+                return
+            if td.mark_complete() == "done":
+                self._release_values()
+            else:
+                self._warn_kept(
+                    "the current declaration has no script for an event that was stored"
+                )
         except Exception as exc:  # noqa: BLE001 - the worktree is gone; report, keep the values
             self.warnings.append(
                 f"the teardown could not be finished ({type(exc).__name__}); the reserved values "
@@ -1632,6 +1645,51 @@ class Remover:
             )
             with contextlib.suppress(Exception):
                 td.mark_failed()
+
+    def _warn_kept(self, why: str) -> None:
+        """A teardown that did not run (fully): say so in the result, with the way out.
+
+        The kept reservation is also reported in the remove result's `setup` member."""
+        self.warnings.append(
+            f"teardown skipped ({why}): the reserved values are kept until a human runs "
+            f"`wtctl release {self.rid}`; `wtctl reconcile` lists them"
+        )
+
+    def _release_without_teardown(self) -> None:
+        """No teardown applies. A reservation of a setup that never started, or of a record with
+        scripts disabled (its warning showed the values and commands), is released; one of a repo
+        that is no longer opted in is kept. Never after a lost lease."""
+        if self.rlease.lost:
+            return
+        try:
+            held = self.state.reservation(self.rid)
+            if held is None:
+                return
+            if not held["started"] or not held["scripts"]:
+                self._release_values()
+        except Exception as exc:  # noqa: BLE001 - kept is safe
+            self.warnings.append(
+                f"the reserved values could not be released ({type(exc).__name__}); "
+                f"`wtctl release {self.rid}` frees them"
+            )
+
+    def _release_values(self) -> None:
+        """Drop the reservation, the saved script copies and the logs (the record is `removed`
+        and its teardown is done). A failure only warns: the values stay reserved, which is safe,
+        and ``release`` frees them."""
+        if self.rlease.lost:
+            return
+        try:
+            self.state.release_reservation(self.rid)
+        except Exception as exc:  # noqa: BLE001 - kept is safe
+            self.warnings.append(
+                f"the reserved values could not be released ({type(exc).__name__}); "
+                f"`wtctl release {self.rid}` frees them"
+            )
+            return
+        for fn in (CopyStore().remove, remove_logs):
+            with contextlib.suppress(Exception):  # leftovers hold no value; release cleans them
+                fn(self.rid)
 
     def _clear_last_refusal(self) -> None:
         """The record is removed: nothing is refused any more. Written only while the lease is

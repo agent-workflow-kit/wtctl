@@ -165,6 +165,10 @@ def _forget(p: argparse.ArgumentParser) -> None:
     p.add_argument("--holder")
 
 
+def _release(p: argparse.ArgumentParser) -> None:
+    p.add_argument("target", metavar="<full id>", help="the full record id (no prefix, no path)")
+
+
 def _repo(p: argparse.ArgumentParser) -> None:
     p.add_argument("repo", metavar="<repo-id>")
 
@@ -238,6 +242,15 @@ COMMANDS: tuple[Command, ...] = (
         _forget,
         dry_run=True,
         human_only=lambda a: not a.holder,
+    ),
+    Command(
+        "release",
+        ("release",),
+        "release the reserved setup values of a record that is not live",
+        "#133",
+        _release,
+        dry_run=True,
+        human_only=True,
     ),
     Command("locate", ("locate",), "resolve a repo id to its clone", "#11", _repo),
     Command("clone", ("clone",), "clone a repo", "#11", _repo, dry_run=True),

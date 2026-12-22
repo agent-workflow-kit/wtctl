@@ -36,6 +36,7 @@ from typing import Any
 
 from . import fsafe, gateway
 from .bootstrapper import Worktree, _mask, mask_values, step_env
+from .errors import WtctlError
 from .gitsetup import tmp_root
 from .setupdecl import EVENTS, script_path
 from .state import _check_id, _prepare_dir, state_path
@@ -513,21 +514,24 @@ def log_script_result(
     journal = audit.journal_for(ctx)
 
     def log(result: ScriptResult) -> None:
-        problem = journal.log_best_effort(
-            "setup_script",
-            actor=ctx.actor.value,
-            level="info" if result.exit == 0 else "warn",
-            id=record_id,
-            repo=repo,
-            decision_ids=ctx.decision_ids,
-            details={
-                "event": result.event,
-                "exit": result.exit,
-                "timed_out": result.timed_out,
-                "duration_ms": result.duration_ms,
-                "log": result.log,
-            },
-        )
+        try:
+            problem = journal.log_best_effort(
+                "setup_script",
+                actor=ctx.actor.value,
+                level="info" if result.exit == 0 else "warn",
+                id=record_id,
+                repo=repo,
+                decision_ids=ctx.decision_ids,
+                details={
+                    "event": result.event,
+                    "exit": result.exit,
+                    "timed_out": result.timed_out,
+                    "duration_ms": result.duration_ms,
+                    "log": result.log,
+                },
+            )
+        except WtctlError as exc:  # a record the journal refuses: never raise into the run
+            problem = f"could not log the setup_script event: {exc.message}"
         if problem:
             warn(problem)
 

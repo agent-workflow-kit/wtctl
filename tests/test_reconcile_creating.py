@@ -172,7 +172,7 @@ def reserve(w: RC, rid: str, *, started: int) -> None:
     """A reservation of worktree setup for the record, as the create makes it."""
     w.update(
         "INSERT INTO setup_reservations(record_id, repo, path, commands, main_names, scripts,"
-        " started, created) VALUES (?, 'r', '/o', '{}', '[]', 1, ?, 't')",
+        " started, created) VALUES (?, 'example.com/o/r', '/o', '{}', '[]', 1, ?, 't')",
         rid, started,
     )  # fmt: skip
     w.update("INSERT INTO setup_values VALUES (?, 'P', '.env', '3150')", rid)

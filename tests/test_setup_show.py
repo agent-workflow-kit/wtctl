@@ -245,9 +245,17 @@ def test_hook_payloads_carry_masked_values_and_the_output_does_not(
         assert r.code == 0, r.out
         rid = r.json()["record"]["id"]
         rm = w.cli(
-            capsys, "remove", rid, "--yes", "--hook", f"pre-remove={script_}",
-            "--hook", f"post-remove={script_}", human=True,
-        )  # fmt: skip
+            capsys,
+            "remove",
+            rid,
+            "--yes",
+            "--hook",
+            f"pre-remove={script_}",
+            "--hook",
+            f"post-remove={script_}",
+            "--skip-teardown",
+            human=True,
+        )  # fmt: skip  (a skipped teardown keeps the reservation, so the setup member shows)
         assert rm.code == 0, rm.out
         validate("wtctl/cli/remove.json", rm.json())
         assert rm.json()["record"]["setup"]["values"][0]["value"] != "[masked]"

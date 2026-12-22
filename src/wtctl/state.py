@@ -853,11 +853,42 @@ class State:
 
     def release_reservation(self, record_id: str) -> bool:
         """Drop a reservation whatever its state (the values become free). Only after a teardown
-        that succeeded, for a record whose scripts are disabled, or by a human (``release``,
-        TODO(#133)). True when a row was deleted."""
+        that succeeded, for a record whose scripts are disabled, or by a human
+        (:meth:`release_unlive`). True when a row was deleted."""
         with self._txn() as c:
             cur = c.execute("DELETE FROM setup_reservations WHERE record_id = ?", (record_id,))
             return cur.rowcount == 1
+
+    def release_unlive(self, record_id: str) -> tuple[str, dict[str, Any] | None]:
+        """What ``release`` does, in one transaction: drop the reservation unless a live record
+        holds it, so a creator or a remover racing the release cannot be missed. Returns
+        ``("released", reservation)`` (the row as it was), ``("live", None)`` when a live record
+        of that id exists, or ``("none", None)`` when there is no reservation."""
+        with self._txn() as c:
+            row = c.execute("SELECT state FROM records WHERE id = ?", (record_id,)).fetchone()
+            if row is not None and row["state"] in LIVE_STATES:
+                return "live", None
+            held = self.reservation(record_id)
+            if held is None:
+                return "none", None
+            c.execute("DELETE FROM setup_reservations WHERE record_id = ?", (record_id,))
+            return "released", held
+
+    def reservations_not_live(self) -> list[tuple[str, dict[str, Any]]]:
+        """Every reservation whose record is not live (a tombstone, or no row any more), by id."""
+        marks = ",".join("?" for _ in LIVE_STATES)
+        rows = self._conn.execute(
+            "SELECT r.record_id FROM setup_reservations r "
+            "LEFT JOIN records o ON o.id = r.record_id "
+            f"WHERE o.id IS NULL OR o.state NOT IN ({marks}) ORDER BY r.record_id",
+            LIVE_STATES,
+        ).fetchall()
+        out: list[tuple[str, dict[str, Any]]] = []
+        for r in rows:
+            held = self.reservation(r["record_id"])
+            if held is not None:
+                out.append((r["record_id"], held))
+        return out
 
     def release_unstarted(self, record_id: str) -> bool:
         """Drop the reservation of a record whose setup never started (nothing can be using the

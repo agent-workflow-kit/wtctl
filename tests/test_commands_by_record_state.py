@@ -210,6 +210,7 @@ NO_STATE_DEPENDENCE = {
     "export": "prints audit.jsonl or log.jsonl; reads no record",
     "cron_install": "writes crontab entries; reads no record",
     "cron_uninstall": "removes crontab entries; reads no record",
+    "release": "refuses a live record whatever its state; tests/test_setup_release.py covers it",
 }
 
 
