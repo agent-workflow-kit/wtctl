@@ -171,6 +171,7 @@ MATRIX: list[Spec] = [
     Spec("update-ref", lambda h: ["update-ref", "refs/heads/probe", h.c2]),
     Spec("update-ref-d", lambda h: ["update-ref", "-d", "refs/heads/lazy", h.c3]),
     Spec("ls-tree", lambda h: ["ls-tree", "-r", h.c2], out=lambda h: "a.txt"),
+    Spec("check-ignore", lambda h: ["check-ignore", "-v", "--no-index", "a.txt"], True, rc=(0, 1)),
     Spec("log-p", lambda h: ["log", "-p", "-n2", h.c2], out=lambda h: "+two"),
     Spec("log-signature", lambda h: ["log", "--show-signature", "-n1", h.c2], out=lambda h: "c2"),
     Spec("show", lambda h: ["show", h.c2], out=lambda h: "+two"),

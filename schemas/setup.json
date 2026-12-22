@@ -2,7 +2,7 @@
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "$id": "wtctl/setup.json",
   "title": "wtctl setup declaration (.worktree, or repos.<id>.setup.declaration)",
-  "description": "Interface: Worktree setup. Beyond this schema: variable names are unique, no name is a hosts.*.token_env name, min <= max, min_length <= max_length, and env files pass the path and git-ignore rules.",
+  "description": "Interface: Worktree setup. Beyond this schema: variable names are unique, no name is a hosts.*.token_env name, min <= max, min_length <= max_length, version and every number is an integer (a float such as 1.0 is refused), run[0] has no empty component and no trailing slash, and env files pass the path and git-ignore rules (see the file description).",
   "type": "object",
   "additionalProperties": false,
   "required": [
@@ -75,7 +75,8 @@
         "file": {
           "type": "string",
           "maxLength": 1024,
-          "pattern": "^(?!/)(?!(.*/)?(\\.|\\.\\.|\\.[Gg][Ii][Tt]|\\.[Cc][Ll][Aa][Uu][Dd][Ee])(/|$))(?!(.*/)?\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$)(?!.*//)(?!.*/$)[^\\\\\\u0000-\\u001f]+$"
+          "description": "A relative path without a . or .. component, a .git or .claude component (any case), a trailing .mcp.json, an empty component, a backslash or a control character, and no component starting with : (git pathspec magic). Beyond this pattern the loader also refuses: control, line and paragraph separator, private-use and surrogate characters; a component of only dots and blanks; a component that folds to .git or .claude (or, last, .mcp.json) after dropping invisible (format) characters and combining marks, NFKC and case folding, and trailing dots and blanks; and two env files equal after that folding.",
+          "pattern": "^(?!/)(?!(.*/)?:)(?!(.*/)?(\\.|\\.\\.|\\.[Gg][Ii][Tt]|\\.[Cc][Ll][Aa][Uu][Dd][Ee])(/|$))(?!(.*/)?\\.[Mm][Cc][Pp]\\.[Jj][Ss][Oo][Nn]$)(?!.*//)(?!.*/$)[^\\\\\\u0000-\\u001f]+$"
         },
         "integer": {
           "type": "object",

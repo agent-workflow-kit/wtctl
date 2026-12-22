@@ -63,7 +63,8 @@ def _none(p: argparse.ArgumentParser) -> None:
 
 
 def _create(p: argparse.ArgumentParser) -> None:
-    p.add_argument("--repo", required=True, metavar="<repo-id>")
+    p.add_argument("--repo", metavar="<repo-id>")  # required unless --here (checked in create)
+    p.add_argument("--here", action="store_true")
     p.add_argument("--throwaway", action="store_true")
     branch = p.add_mutually_exclusive_group()
     branch.add_argument("--branch")

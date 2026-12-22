@@ -15,7 +15,7 @@ from typing import Any
 
 from ..context import Context, Result
 from ..errors import WtctlError
-from ..hardgit import MIN_GIT_VERSION, build_env, parse_git_version, resolve_binary
+from ..hardgit import MIN_GIT_VERSION, Git, build_env, parse_git_version, resolve_binary
 from ..output import escape_control
 
 # Bounds on what an agent- or user-written config can make the command do or print.
@@ -130,6 +130,61 @@ def _check_git(ctx: Context, git_bin_config: str | None) -> dict[str, Any]:
     return {"path": git_bin, "version": text, "minimum": minimum}
 
 
+def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
+    """The setup declaration and env files of every opted-in repo with a ``clone``, against the
+    main checkout's ``HEAD`` (docs/interface.md, validate). A repo that is not opted in is not
+    looked at at all (no git command, no ``.worktree`` read). An invalid declaration or env file is
+    ``config_invalid``; one that cannot be checked (no clone, no readable ``HEAD``) is a warning.
+    Runs nothing; writes only a private temporary directory, removed again."""
+    from .. import setupload  # imported only when a repo is opted in
+    from ..gitsetup import tmp_root
+
+    cfg = ctx.config
+    warnings: list[dict[str, str]] = []
+    git: Git | None = None
+    for repo_id, rc in sorted(cfg.repos.items()):
+        settings = cfg.repo(repo_id)
+        if not settings.setup_opted_in:
+            continue
+        key = f"repos.{repo_id}.setup"
+        if rc.clone is None:
+            warnings.append(
+                {
+                    "code": "setup_not_checked",
+                    "key": key,
+                    "message": "no clone is configured: the declaration and its env files were "
+                    "not checked",
+                }
+            )
+            continue
+        try:
+            if git is None:
+                git = Git(ctx.gateway, git_bin, str(tmp_root()))
+            git_dir = setupload.clone_git_dir(rc.clone)
+            head = setupload.resolve_head(git, git_dir)
+            setupload.load_setup(
+                git,
+                git_dir,
+                head,
+                settings,
+                token_envs=cfg.token_envs,
+                lease_wait_s=cfg.lease_wait_s,
+            )
+            # TODO(#128): setup_value_embedded needs the main checkout's env files (read there)
+        except setupload.SetupError as exc:
+            if exc.cause == setupload.CAUSE_UNREADABLE:
+                warnings.append(
+                    {
+                        "code": "setup_not_checked",
+                        "key": key,
+                        "message": f"not checked: {shown(exc.message)}",
+                    }
+                )
+                continue
+            raise _invalid(key, shown(exc.message)) from None
+    return warnings
+
+
 def run(ctx: Context) -> Result:
     cfg = ctx.config  # config_invalid names the key and the file
     warnings: list[dict[str, str]] = []
@@ -167,6 +222,7 @@ def run(ctx: Context) -> Result:
             )
 
     git = _check_git(ctx, cfg.git_bin)
+    warnings += _check_setup(ctx, git["path"])
 
     data: dict[str, Any] = {
         "checks": {"root": root, "search_roots": search, "git": git},
