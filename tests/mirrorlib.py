@@ -59,8 +59,15 @@ class World:
         self.g(["commit", "-q", "-m", name], cwd)
         return self.g(["rev-parse", "HEAD"], cwd)
 
-    def build(self, n: int = 3) -> list[str]:
-        """A remote with ``n`` commits on main (filtering allowed), cloned to ``clone``."""
+    def build(self, n: int = 3, *, fresh: bool = False) -> list[str]:
+        """A remote with ``n`` commits on main (filtering allowed), cloned to ``clone``.
+
+        ``fresh`` builds it from scratch (commits dated now) instead of copying the per-process
+        template, for a test whose outcome depends on how old the commits are."""
+        if fresh:
+            shas = self._build_fresh(n)
+            self.record()
+            return shas
 
         # Built once per process and copied (see tests/tplcache.py); `_build_fresh` is the recipe.
         def make(tree: Path, home: Path) -> None:
