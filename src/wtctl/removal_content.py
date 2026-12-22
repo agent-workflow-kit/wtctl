@@ -801,6 +801,7 @@ def _abandoned(inp: Inputs, head: str, tips_seen: set[str]) -> list[dict[str, An
         tips_seen,
         head=head,
         contained=lambda sha: local.contains(sha).pushed,
+        own_branch=inp.record["branch"],
     )
     if found is None:
         return [{"branch": None, "sha": None, "detail": "reflog_unavailable"}]

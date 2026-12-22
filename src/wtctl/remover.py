@@ -808,6 +808,7 @@ class Remover:
             self.checks["locked"] = {"status": "pass", "details": []}
             prepared = self._prepare_audits(rec, plan)
             self._check_lease()
+            self._admin_head_secured(rec, prepared)
             self._finish_admin(rec, prepared)
             self._check_lease()
             branch_deleted, kept = self._branch(rec, plan, prepared)
@@ -868,6 +869,7 @@ class Remover:
             outcome = removal_delete.delete_worktree(self.state, rec, self.del_budget)
             self._after_tree(outcome, rec, prepared)
             self._check_lease()
+            self._admin_head_secured(rec, prepared)
             self._finish_admin(rec, prepared)
             self._check_lease()
             self._late_audit(rec, prepared.ok, "remove")
@@ -941,20 +943,32 @@ class Remover:
 
     def _head_still_contained(self, rec: Record, prepared: Prepared) -> None:
         """Local mode: deleting the tree takes time and the admin entry's ``HEAD`` may be the last
-        reference to a detached commit. So just before the admin entry goes, the base is read
-        again and ``HEAD`` of step 9 must still be contained (it was, at step 9) or the entry and
-        the branch are kept and the record stays ``partial``."""
-        if not self.local_mode or not self.head_contained or self.head is None:
+        reference to a detached commit, and the entry's reflog the last one to the abandoned
+        commits. So just before the admin entry goes, the base is read again: ``HEAD`` of step 9
+        must still be contained (it was, at step 9) and ``unpushed_branches`` must report nothing
+        that step 6 did not, or the entry and the branch are kept and the record stays
+        ``partial``."""
+        if not self.local_mode or self.head is None:
             return
-        cont = self._containment(rec)
-        if cont.contains(self.head).pushed:
+        inp = self._inputs(self.st)  # reads the base again
+        cont = self.contain
+        assert cont is not None
+        head_lost = self.head_contained and not cont.contains(self.head).pushed
+        added = [] if head_lost else self._new_unpushed_branches(inp, self.head)
+        if not head_lost and not added:
             return
         admin = _escape(str(rec["admin_dir"]))
-        base = cont.base
-        why = f"the base is unavailable ({base.problem})" if base.problem else "the base moved"
+        if head_lost:
+            base = cont.base
+            why = f"the base is unavailable ({base.problem})" if base.problem else "the base moved"
+            what = f"HEAD {self.head} is no longer contained in it"
+        else:
+            self.checks["unpushed_branches"] = {"status": "fail", "details": added}
+            why = "the base moved"
+            what = "commits of the worktree are no longer contained in it or kept by a reference"
         error = (
-            f"{why}: HEAD {self.head} is no longer contained in it; the admin entry and the branch "
-            "were kept: secure that commit (tag it or merge it) and run remove again"
+            f"{why}: {what}; the admin entry and the branch were kept: secure those commits "
+            "(tag them or merge them) and run remove again"
         )
         self.state.transition(rec["id"], ("active", "partial"), "partial", last_error=error[:500])
         note = self._audit_failed(prepared)
@@ -962,6 +976,51 @@ class Remover:
             "partial",
             f"removing {rec['id']} stopped before its admin entry: {error}{note}",
             details={"remaining_path": admin, "remaining": [admin]},
+        )
+
+    def _new_unpushed_branches(self, inp: removal_content.Inputs, head: str) -> list[Any]:
+        """The ``unpushed_branches`` findings now that step 6 did not report."""
+        res = removal_content.unpushed_branches(inp, head)
+        if res["status"] not in ("pass", "fail"):
+            raise WtctlError(
+                "internal", "the check unpushed_branches could not run at the re-check"
+            )
+        known = self.step6_full["unpushed_branches"]
+        return [d for d in res["details"] if json.dumps(d, sort_keys=True) not in known]
+
+    def _admin_head_secured(self, rec: Record, prepared: Prepared) -> None:
+        """Local mode, a rerun of ``remove`` on a ``partial`` record: the admin entry may hold the
+        last reference to a commit (a detached ``HEAD``, left there when the first run stopped
+        because the base moved). Its ``HEAD`` must be contained in the base now or be reachable
+        from a branch, a tag or a remote-tracking ref; otherwise refuse ``unpushed`` and keep the
+        record ``partial``. ``--force`` skips the check."""
+        admin = rec["admin_dir"]
+        if not self.local_mode or self.o.force or not admin or not os.path.isdir(admin):
+            return
+        r = self.git.run(
+            ["rev-parse", "--verify", "-q", "HEAD^{commit}"], git_dir=admin, cwd=admin, timeout=60
+        )
+        sha = r.out.strip()
+        if r.timed_out or r.returncode not in (0, 1):
+            raise WtctlError(
+                "internal", f"the HEAD of the admin entry of {rec['id']} cannot be read"
+            )
+        if len(sha) != SHA_LEN:
+            return  # no commit to lose
+        if self._containment(rec).contains(sha).pushed:
+            return
+        if localbase.referenced(self.git, rec["common_dir"], sha) is not False:
+            return  # kept by a ref (None: could not be listed, which is not a reason to refuse)
+        self.checks["unpushed_head"] = {
+            "status": "fail",
+            "details": [{"sha": sha, "detail": "not_reachable"}],
+        }
+        note = self._audit_failed(prepared)
+        raise self._refuse(
+            "unpushed",
+            f"the admin entry of {rec['id']} holds {sha}, which is neither contained in the local "
+            "base nor kept by a branch, a tag or a remote-tracking ref; secure that commit (tag "
+            f"it or merge it) and run remove again, or use --force{note}",
         )
 
     def _finish_admin(self, rec: Record, prepared: Prepared) -> None:

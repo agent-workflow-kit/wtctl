@@ -511,11 +511,44 @@ def test_the_abandoned_check_is_not_fooled_by_the_head_reflogs_of_worktrees(w: N
     refused(w, remove(w, rec["id"]))
 
 
-def test_a_commit_amended_away_on_a_branch_is_a_deliberate_replacement(w: NR) -> None:
+def test_a_commit_amended_away_on_the_worktree_branch_refuses_until_it_is_kept(w: NR) -> None:
+    """The branch's own reflog is deleted with the branch, so it keeps nothing."""
+    rec = w.made("--name", "one")
+    tree = wt_of(rec)
+    old = w.commit("w1", tree)
+    w.g(["commit", "-q", "--amend", "-m", "w1 again"], tree)  # the old commit: reflogs only
+    merge(w, rec)
+    err = refused(w, remove(w, rec["id"]))
+    assert {"branch": None, "sha": old, "detail": "not_reachable"} in details(
+        err, "unpushed_branches"
+    )
+    assert intact(w, rec) and has_branch(w, rec)
+    w.g(["tag", "old", old], w.solo)
+    assert remove(w, rec["id"]).code == 0
+
+
+def test_a_commit_reset_away_on_the_worktree_branch_refuses_until_it_is_kept(w: NR) -> None:
     rec = w.made("--name", "one")
     tree = wt_of(rec)
     w.commit("w1", tree)
-    w.g(["commit", "-q", "--amend", "-m", "w1 again"], tree)  # the old commit: branch reflog only
+    lost = w.commit("w2", tree)
+    w.g(["reset", "-q", "--hard", "HEAD~1"], tree)
+    merge(w, rec)
+    err = refused(w, remove(w, rec["id"]))
+    assert {"branch": None, "sha": lost, "detail": "not_reachable"} in details(
+        err, "unpushed_branches"
+    )
+    w.g(["tag", "lost", lost], w.solo)
+    assert remove(w, rec["id"]).code == 0
+
+
+def test_a_commit_named_by_another_branch_reflog_is_still_kept(w: NR) -> None:
+    rec = w.made("--name", "one")
+    tree = wt_of(rec)
+    old = w.commit("w1", tree)
+    w.g(["branch", "keeper", old], w.solo)  # its reflog names the commit
+    w.g(["branch", "-f", "keeper", "main"], w.solo)  # ...and then moves away from it
+    w.g(["commit", "-q", "--amend", "-m", "w1 again"], tree)
     merge(w, rec)
     assert remove(w, rec["id"]).code == 0
 
@@ -677,6 +710,72 @@ def test_head_is_checked_again_before_the_admin_entry_is_deleted(w: NR) -> None:
     assert row["state"] == "partial" and work in row["last_error"]
     assert w.g(["rev-parse", "HEAD"], Path(rec["admin_dir"])) == work
     w.git_runner = None
+
+
+def partial_after_a_base_reset(w: NR) -> tuple[dict[str, Any], str]:
+    """A removal that stopped before the admin entry (the base moved away from HEAD while the tree
+    was deleted); returns the record and the commit that only the admin entry's HEAD keeps."""
+    rec = w.made("--name", "one", "--detach")
+    tree = wt_of(rec)
+    work = w.commit("w1", tree)
+    w.g(["merge", "-q", "--ff-only", work], w.solo)
+    before = w.g(["rev-parse", "main~1"], w.solo)
+    spy = Hook(
+        w,
+        lambda sub, argv: reads_base(sub, argv) and not tree.exists(),
+        lambda: w.g(["update-ref", "refs/heads/main", before], w.solo),
+    )
+    w.git_runner = spy
+    w.error(remove(w, rec["id"]), "partial", 1)
+    w.git_runner = None
+    assert spy.fired == 1 and Path(rec["admin_dir"]).is_dir()
+    return rec, work
+
+
+def test_a_rerun_after_a_partial_refuses_while_the_admin_head_is_unsecured(w: NR) -> None:
+    rec, work = partial_after_a_base_reset(w)
+    err = refused(w, remove(w, rec["id"], human=True))
+    assert {"sha": work, "detail": "not_reachable"} in details(err, "unpushed_head")
+    assert Path(rec["admin_dir"]).is_dir()
+    assert w.rows("SELECT state FROM records WHERE id = ?", rec["id"])[0][0] == "partial"
+    assert w.g(["rev-parse", "HEAD"], Path(rec["admin_dir"])) == work
+
+
+def test_a_rerun_after_a_partial_completes_once_the_commit_is_secured(w: NR) -> None:
+    rec, work = partial_after_a_base_reset(w)
+    w.g(["tag", "keep", work], w.solo)
+    assert remove(w, rec["id"], human=True).code == 0
+    assert not Path(rec["admin_dir"]).exists()
+    assert w.g(["for-each-ref", "--contains", work, "--format=%(refname)"], w.solo)
+
+
+def test_a_rerun_after_a_partial_completes_under_force(w: NR) -> None:
+    rec, _work = partial_after_a_base_reset(w)
+    assert remove(w, rec["id"], "--force", human=True).code == 0
+    assert not Path(rec["admin_dir"]).exists()
+
+
+def test_abandoned_commits_are_checked_again_before_the_admin_entry_is_deleted(w: NR) -> None:
+    rec = w.made("--name", "one", "--detach")
+    tree = wt_of(rec)
+    main0 = w.g(["rev-parse", "main"], w.solo)
+    lost = w.commit("lost", tree)
+    w.g(["checkout", "-q", "--detach", main0], tree)  # HEAD is contained; `lost` is left behind
+    w.g(["merge", "-q", "--ff-only", lost], w.solo)  # the base keeps it, for now
+
+    def reset_and_forget() -> None:  # main's reflog would name `lost`: expire it, then reset
+        w.g(["reflog", "expire", "--expire=now", "refs/heads/main"], w.solo)
+        w.g(["update-ref", "refs/heads/main", main0], w.solo)
+
+    spy = Hook(w, lambda sub, argv: reads_base(sub, argv) and not tree.exists(), reset_and_forget)
+    w.git_runner = spy
+    r = remove(w, rec["id"])
+    assert spy.fired == 1
+    err = w.error(r, "partial", 1)
+    w.git_runner = None
+    assert Path(rec["admin_dir"]).is_dir() and err["details"]["remaining"] == [rec["admin_dir"]]
+    row = w.rows("SELECT state, last_error FROM records WHERE id = ?", rec["id"])[0]
+    assert row["state"] == "partial" and "secure" in row["last_error"]
 
 
 def test_the_branch_deletion_verifies_the_base_and_retries_when_it_only_advanced(w: NR) -> None:

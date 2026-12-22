@@ -222,7 +222,7 @@ def worktree_ref_commits(git: Git, admin: str) -> list[str] | None:
     return out
 
 
-def _referenced(git: Git, common: str, commit: str) -> bool | None:
+def referenced(git: Git, common: str, commit: str) -> bool | None:
     """Whether a local branch, a tag or a remote-tracking ref reaches ``commit``."""
     r = git.run(
         [
@@ -244,8 +244,9 @@ def _referenced(git: Git, common: str, commit: str) -> bool | None:
     return bool(r.out.strip())
 
 
-def _branch_reflog_commits(git: Git, common: str) -> set[str] | None:
-    """Every commit an entry of a local branch's reflog names, one branch at a time (never
+def _branch_reflog_commits(git: Git, common: str, skip: str | None = None) -> set[str] | None:
+    """Every commit an entry of a local branch's reflog names, except the reflog of ``skip`` (the
+    branch that removal deletes together with its reflog), one branch at a time (never
     ``rev-list --reflog`` or ``--all``: they include the ``HEAD`` reflogs of the linked worktrees,
     this one among them, so the check would always pass)."""
     refs = git.run(
@@ -258,7 +259,7 @@ def _branch_reflog_commits(git: Git, common: str) -> set[str] | None:
         return None
     seen: set[str] = set()
     for name in refs.stdout.decode("utf-8", "surrogateescape").split("\n"):
-        if not name:
+        if not name or name == skip:
             continue
         r = git.run(
             ["log", "-g", "--format=%H", name, "--"],
@@ -280,11 +281,13 @@ def abandoned_commits(
     *,
     head: str,
     contained: Callable[[str], bool],
+    own_branch: str | None = None,
 ) -> list[str] | None:
     """The commits that removal would leave unreferenced: a commit the worktree's attributed
     ``HEAD`` reflog names (``head_commits``) or that one of its own refs points at, other than
     ``HEAD``, that is neither contained in the base, nor reachable from a local branch, a tag or
-    a remote-tracking ref, nor named by an entry of a local branch's reflog. Sorted, at most
+    a remote-tracking ref, nor named by an entry of another local branch's reflog (the reflog of
+    ``own_branch``, the branch removal deletes, keeps nothing). Sorted, at most
     :data:`MAX_ABANDONED`. None when something could not be read in full, or the clone does not
     keep reflogs (``core.logAllRefUpdates`` false)."""
     if not logs_all_ref_updates(git, common):
@@ -297,14 +300,14 @@ def abandoned_commits(
     for c in candidates:
         if contained(c):
             continue
-        ref = _referenced(git, common, c)
+        ref = referenced(git, common, c)
         if ref is None:
             return None
         if not ref:
             pending.append(c)
     if not pending:
         return []
-    logged = _branch_reflog_commits(git, common)
+    logged = _branch_reflog_commits(git, common, f"{HEADS}{own_branch}" if own_branch else None)
     if logged is None:
         return None
     return [c for c in pending if c not in logged][:MAX_ABANDONED]

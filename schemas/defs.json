@@ -1447,7 +1447,7 @@
                     "minLength": 1,
                     "pattern": "^[^\\n]+$",
                     "x-untrusted": true,
-                    "description": "Untrusted: a branch name created in the worktree; null for reflog_unavailable."
+                    "description": "Untrusted: a branch name created in the worktree; null for reflog_unavailable and, in local mode, for an abandoned commit (not_reachable)."
                   },
                   "sha": {
                     "oneOf": [
@@ -1458,7 +1458,7 @@
                         "type": "null"
                       }
                     ],
-                    "description": "The branch tip; null for reflog_unavailable."
+                    "description": "The branch tip, or the abandoned commit in local mode; null for reflog_unavailable only."
                   },
                   "detail": {
                     "enum": [
