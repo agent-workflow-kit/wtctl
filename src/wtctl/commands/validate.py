@@ -171,7 +171,7 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
                 lease_wait_s=cfg.lease_wait_s,
             )
             if loaded is not None and loaded.declaration.variables:
-                main = setupenv.read_declared(rc.clone, loaded.declaration)
+                main = setupenv.read_declared(os.path.realpath(rc.clone), loaded.declaration)
                 for file, variable in setupenv.embedded(loaded.declaration, main):
                     warnings.append(
                         {

@@ -1076,8 +1076,13 @@ class State:
         ).fetchone()[0]
         return {"state": row[0], "steps": steps, "created_paths_count": count}
 
-    def delete_record(self, record_id: str, *, expected: str) -> bool:
+    def delete_record(
+        self, record_id: str, *, expected: str, release_unstarted: bool = False
+    ) -> bool:
         """Delete a record still in state ``expected`` (a compare-and-set); False if it is not.
+
+        With ``release_unstarted`` the record's reservation is dropped in the same transaction when
+        the delete happened and setup never started (a started one is kept for teardown).
 
         Only a ``creating`` record that never became real is deleted (a failed create); its
         children go with it and its id stays burned.
@@ -1085,7 +1090,13 @@ class State:
         _check_state(expected)
         with self._txn() as c:
             cur = c.execute("DELETE FROM records WHERE id = ? AND state = ?", (record_id, expected))
-            return cur.rowcount == 1
+            deleted = cur.rowcount == 1
+            if deleted and release_unstarted:
+                c.execute(
+                    "DELETE FROM setup_reservations WHERE record_id = ? AND started = 0",
+                    (record_id,),
+                )
+            return deleted
 
     def clear_bootstrap_sets(self, record_id: str, *, expected: str) -> None:
         """Empty the bootstrap-created sets of a record still in state ``expected`` (a

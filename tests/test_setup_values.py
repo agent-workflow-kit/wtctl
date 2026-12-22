@@ -750,3 +750,155 @@ def test_validate_warns_with_the_code_and_key(w: CW, capsys: pytest.CaptureFixtu
     bad = w.cli(capsys, "validate")
     assert bad.code == 2
     assert SimpleNamespace  # keep the import used when the module changes
+
+
+# -- round 1 review fixes -------------------------------------------------------------------
+
+
+def test_a_failure_after_worktree_add_with_the_unwind_done_releases_the_values(
+    w: CW, capsys: pytest.CaptureFixture[str], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from wtctl.commands.create import Creator
+
+    real = Creator._load_setup
+    moved_to = w.g(["rev-parse", "local-b~1"])
+
+    def load_then_move(self: Creator, plan: Any, lease: Any) -> None:
+        real(self, plan, lease)
+        w.g(["update-ref", "refs/heads/local-b", moved_to])
+
+    monkeypatch.setattr(Creator, "_load_setup", load_then_move)
+    setup_repo(w, port_decl(3100, 3200))
+    r = w.create(capsys, "--name", "moved", "--branch", "local-b")
+    assert r.code == 12, r.out
+    assert w.count("records") == 0
+    assert w.count("setup_reservations") == 0 and w.count("setup_values") == 0
+
+
+def test_delete_record_can_release_the_unstarted_reservation_in_one_transaction(
+    tmp_path: Path,
+) -> None:
+    st = make_state(tmp_path)
+    insert(st, "wt-aaaaaaaa", request([("P", ".env", "1")]))
+    insert(st, "wt-bbbbbbbb", request([("P", ".env", "2")]))
+    insert(st, "wt-cccccccc", request([("P", ".env", "3")]))
+    st.mark_setup_started("wt-bbbbbbbb")
+    assert st.delete_record("wt-aaaaaaaa", expected="creating", release_unstarted=True)
+    assert st.reservation("wt-aaaaaaaa") is None and not st.reserved_value("1")
+    # a started reservation is never released
+    assert st.delete_record("wt-bbbbbbbb", expected="creating", release_unstarted=True)
+    assert st.reservation("wt-bbbbbbbb") is not None
+    # a record that is not in the expected state is neither deleted nor released
+    assert not st.delete_record("wt-cccccccc", expected="partial", release_unstarted=True)
+    assert st.reservation("wt-cccccccc") is not None
+
+
+def test_main_keys_survive_a_huge_digit_string() -> None:
+    keys = setupvalues.main_keys(["0" * 10 + "9" * 5000])
+    assert "9" * 5000 in keys
+
+
+@pytest.mark.parametrize(
+    "spelling",
+    [
+        "3000",
+        "03000",
+        " 3000 ",
+        "+3000",
+        "3_000",
+        "0x0BB8",
+        "0o5670",
+        "0b101110111000",
+        "3000.0",
+        "3e3",
+        "3.0E+3",
+        "\uff13\uff10\uff10\uff10",  # fullwidth digits (NFKC)
+        "\u0663\u0660\u0660\u0660",  # arabic-indic digits
+    ],
+)
+def test_main_keys_cover_every_spelling_of_the_port(spelling: str) -> None:
+    assert "3000" in setupvalues.main_keys([spelling])
+
+
+def test_main_keys_do_not_crash_on_hostile_numbers() -> None:
+    for v in ["1e999999999", "9" * 5000 + ".0", "0x" + "f" * 5000, "-", "_", "1__0", "nan", "inf"]:
+        setupvalues.main_keys([v])
+
+
+def test_port_free_only_ignores_a_missing_family_not_other_socket_errors(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def emfile(*a: Any, **k: Any) -> socket.socket:
+        raise OSError(24, "too many open files")
+
+    monkeypatch.setattr(socket, "socket", emfile)
+    assert setupvalues.port_free(40000) is False
+
+
+def test_port_free_ignores_unsupported_protocol_too(monkeypatch: pytest.MonkeyPatch) -> None:
+    real = socket.socket
+
+    def no_v6(family: int = socket.AF_INET, *a: Any, **k: Any) -> socket.socket:
+        if family == socket.AF_INET6:
+            raise OSError(93, "protocol not supported")
+        return real(family, *a, **k)
+
+    monkeypatch.setattr(socket, "socket", no_v6)
+    s, port = listener()
+    s.close()
+    assert setupvalues.port_free(port) is True
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "\ufeffPORT=3000\n",  # a BOM hides the first assignment
+        "PORT=3000\nOTHER=a\x00b\n",  # NUL
+        'PORT=3000\nX="a\nPORT=4000"\n',  # a quoted value spanning lines
+        "PORT=3000\nexport X='a\nb'\n",
+    ],
+)
+def test_env_text_that_could_hide_an_assignment_is_refused(text: str) -> None:
+    with pytest.raises(SetupError) as e:
+        parse(text, "PORT")
+    assert e.value.cause == "env_file"
+    assert "3000" not in e.value.message and "4000" not in e.value.message
+
+
+@pytest.mark.parametrize("line", ["PORT=${BASE}", "PORT=$BASE", "PORT=`echo 1`", "PORT=3$0"])
+def test_a_listed_unquoted_value_with_a_dollar_or_backtick_is_refused(line: str) -> None:
+    with pytest.raises(SetupError) as e:
+        parse(f"{line}\n", "PORT")
+    assert e.value.cause == "env_file" and "PORT" in e.value.message
+
+
+def test_a_dollar_in_an_unlisted_line_or_a_quoted_value_is_fine() -> None:
+    assert parse('X=$Y\nPORT="3$0"\n', "PORT") == {"PORT": "3$0"}
+
+
+def test_the_embedded_message_stays_within_the_schema_limit_for_a_long_path() -> None:
+    msg = setupenv.embedded_message("d/" * 512, "V" * 64)
+    assert len(msg) <= 400
+    assert "..." in msg
+    assert len(setupenv.embedded_message("\x1b" * 1024, "V" * 64)) <= 400
+
+
+def test_validate_reads_a_symlinked_configured_clone(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    push_files(w, {".gitignore": ".env.local\n"})
+    opt_in(
+        w,
+        declaration={
+            "version": 1,
+            "variables": [{"name": "DB_NAME", "file": ".env.local", "identifier": {}}],
+        },
+    )
+    (w.clone / ".env.local").write_text("DB_NAME=maindb\nURL=postgres://h/maindb\n")
+    w.g(["pull", "-q"])
+    link = tmp_path / "clone-link"
+    link.symlink_to(w.clone)
+    w.repo_cfg["clone"] = str(link)
+    r = w.cli(capsys, "validate")
+    assert r.code == 0, r.out
+    assert [x for x in r.json()["warnings"] if x["code"] == "setup_value_embedded"]

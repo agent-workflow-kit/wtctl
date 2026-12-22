@@ -1216,10 +1216,12 @@ class Creator:
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"the upstream of {plan.branch} was left ({exc})")
         try:
-            if self.state.delete_record(record["id"], expected="creating") and self.setup:
-                # nothing wrote an env file or ran a script (TODO(#129), TODO(#130): they mark
-                # setup started first, and a started reservation is kept for teardown, #131)
-                self.state.release_unstarted(record["id"])
+            # nothing wrote an env file or ran a script (TODO(#129), TODO(#130): they mark setup
+            # started first, and a started reservation is kept for teardown, #131); the release is
+            # in the delete's transaction
+            self.state.delete_record(
+                record["id"], expected="creating", release_unstarted=bool(self.setup)
+            )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"record {record['id']} was left `creating` ({exc})")
         return notes
@@ -1368,7 +1370,9 @@ class Creator:
         notes = list(out.notes)
         if out.done:
             try:
-                if not self.state.delete_record(record["id"], expected="creating"):
+                if not self.state.delete_record(
+                    record["id"], expected="creating", release_unstarted=bool(self.setup)
+                ):
                     notes.append(f"record {record['id']} was not `creating` any more")
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"record {record['id']} was left `creating` ({exc})")

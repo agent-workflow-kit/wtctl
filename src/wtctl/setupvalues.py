@@ -13,10 +13,12 @@ Seams: TODO(#134) output of the values; the reservation rows and their release a
 
 from __future__ import annotations
 
+import decimal
 import errno
 import secrets
 import socket
 import string
+import unicodedata
 from collections.abc import Callable, Iterable
 from dataclasses import dataclass
 from typing import Protocol
@@ -70,12 +72,14 @@ def exhausted_error(variable: str) -> WtctlError:
 def port_free(port: int) -> bool:
     """Whether a TCP socket can bind ``port`` right now on each of ``0.0.0.0``, ``::``,
     ``127.0.0.1`` and ``::1``. An address family or address the host lacks is ignored; any other
-    failure (in use, refused) counts as not free."""
+    failure (in use, refused, out of descriptors) counts as not free."""
     for family, address in PORT_ADDRESSES:
         try:
             s = socket.socket(family, socket.SOCK_STREAM)
-        except OSError:
-            continue  # no such address family here
+        except OSError as exc:
+            if exc.errno in (errno.EAFNOSUPPORT, errno.EPROTONOSUPPORT):
+                continue  # no such address family here
+            return False  # EMFILE and the like: cannot tell, so not free
         try:
             if family == socket.AF_INET6:
                 s.setsockopt(socket.IPPROTO_IPV6, socket.IPV6_V6ONLY, 1)
@@ -89,14 +93,48 @@ def port_free(port: int) -> bool:
     return True
 
 
+_MAX_PARSE = 64  # longer numbers are compared as digit strings, never converted
+_BASES = {"0x": 16, "0o": 8, "0b": 2}
+
+
+def _int_forms(text: str) -> set[str]:
+    """Canonical decimal spellings of ``text`` read as an integer in any lenient way: optional
+    sign, underscores, any Unicode digits, ``0x``/``0o``/``0b``, and integral float forms
+    (``3000.0``, ``3e3``). Never raises; a long number is only normalised, not converted."""
+    out: set[str] = set()
+    t = text.replace("_", "")
+    unsigned = t[1:] if t[:1] in "+-" else t
+    if unsigned.isdecimal():
+        digits = "".join(str(unicodedata.digit(c)) for c in unsigned)
+        out.add(digits.lstrip("0") or "0")
+        return out
+    if len(unsigned) > _MAX_PARSE:
+        return out
+    base = _BASES.get(unsigned[:2].lower())
+    if base is not None:
+        try:
+            out.add(str(int(unsigned[2:], base)))
+        except ValueError:
+            pass
+        return out
+    try:
+        d = decimal.Decimal(unsigned)
+    except decimal.InvalidOperation:
+        return out
+    if d.is_finite() and abs(d.adjusted()) <= _MAX_PARSE and d == d.to_integral_value():
+        out.add(str(int(d)))
+    return out
+
+
 def main_keys(values: Iterable[str]) -> frozenset[str]:
-    """The forms a candidate is compared with: the main checkout's values casefolded, and a
-    decimal one also as the integer it denotes (``03000`` and ``3000`` are the same port)."""
+    """The forms a candidate is compared with, for each main-checkout value: casefolded, stripped,
+    NFKC-normalised, and every integer it can be read as (``03000``, ``+3_000``, ``0xBB8``,
+    ``3e3`` and ``3000`` are the same port). Over-forbidding is acceptable."""
     keys: set[str] = set()
     for v in values:
-        keys.add(v.casefold())
-        if v.isascii() and v.isdigit():
-            keys.add(str(int(v)))
+        for form in {v, v.strip(), unicodedata.normalize("NFKC", v).strip()}:
+            keys.add(form.casefold())
+            keys |= _int_forms(form)
     return frozenset(keys)
 
 

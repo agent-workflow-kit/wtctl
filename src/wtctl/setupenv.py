@@ -60,17 +60,37 @@ def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assign
     names the file and the variable, never a value."""
     wanted = set(names)
     found: dict[str, Assignment] = {}
+    if text.startswith("\ufeff"):
+        raise SetupError(f"{label}: begins with a byte-order mark", CAUSE_ENV_FILE)
+    if "\x00" in text:
+        raise SetupError(f"{label}: contains a NUL byte", CAUSE_ENV_FILE)
     for index, line in enumerate(_lines(text)):
         m = _NAME_AT_START.match(line)
-        if m is None or m.group("name") not in wanted:
+        if m is None:
             continue
         name = m.group("name")
         rest = line[m.end() :].lstrip(_BLANKS)
+        if rest[:1] in ("'", '"') and rest[0] not in rest[1:]:
+            # a quote that runs over the line break could hide or fake another assignment
+            raise SetupError(
+                f"{label}: the line that assigns {name} opens a quote it does not close on "
+                "that line",
+                CAUSE_ENV_FILE,
+            )
+        if name not in wanted:
+            continue
         v = re.compile(_VALUE + _TAIL).match(rest)
         if v is None:
             raise SetupError(
                 f"{label}: the line that assigns {name} has a value wtctl cannot parse "
                 "(quote it plainly or drop blanks, quotes and #)",
+                CAUSE_ENV_FILE,
+            )
+        bare = v.group("bare")
+        if bare is not None and ("$" in bare or "`" in bare):
+            raise SetupError(
+                f"{label}: the line that assigns {name} has a value wtctl cannot parse "
+                "(an unquoted value with $ or a backtick is expanded by a shell; quote it)",
                 CAUSE_ENV_FILE,
             )
         if name in found:
@@ -195,9 +215,14 @@ def embedded(decl: SetupDeclaration, main: MainEnv) -> list[tuple[str, str]]:
     return found
 
 
+MAX_SHOWN = 200  # characters of a path in a message (schemas/cli/validate.json: 400 in all)
+
+
 def embedded_message(file: str, variable: str) -> str:
+    shown = _shown(file)
+    if len(shown) > MAX_SHOWN:
+        shown = shown[:MAX_SHOWN] + "..."
     return (
-        f"setup_value_embedded: a line of {_shown(file)} other than the assignment of "
-        f"{variable} contains the main checkout's value of {variable}; that line keeps the "
-        "main checkout's value in every worktree"
+        f"setup_value_embedded: a line of {shown} other than the assignment of {variable} "
+        "contains its main checkout value; that line keeps it in every worktree"
     )
