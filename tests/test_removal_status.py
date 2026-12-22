@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import shutil
 import sys
+import time
 from pathlib import Path
 from typing import Any
 
@@ -105,7 +106,6 @@ def test_worktree_directory_replaced_by_a_symlink(w: RW, capsys) -> None:  # noq
 
 
 def test_git_common_dir_disagreement(w: RW, capsys) -> None:  # noqa: ANN001
-    from wtctl.gateway import run_git
 
     def runner(argv, **kw):  # noqa: ANN001, ANN202
         r = run_git(argv, **kw)
@@ -122,7 +122,6 @@ def test_git_common_dir_disagreement(w: RW, capsys) -> None:  # noqa: ANN001
 
 
 def test_git_failing_in_the_integrity_step_is_unlinked_not_pass(w: RW, capsys) -> None:  # noqa: ANN001
-    from wtctl.gateway import run_git
 
     def runner(argv, **kw):  # noqa: ANN001, ANN202
         if "--git-common-dir" in argv:
@@ -170,20 +169,32 @@ def test_lock_file_that_is_a_directory_or_fifo_still_locks(w: RW, capsys) -> Non
     assert w.st(capsys)["reason"] == "locked"
     (w.admin / "locked").rmdir()
     os.mkfifo(w.admin / "locked")
-    # Newer git opens a `locked` file to read its reason, so `git worktree list` blocks on a fifo
-    # until the caller's 60 s limit; wtctl itself never opens it. Cap the limit (the outcome is the
-    # same, only the wait shrinks).
-    capped_calls: list[list[str]] = []
+    # Newer git opens a `locked` file to read its reason, so a plain `git worktree list` blocks on
+    # a fifo; wtctl itself never opens it. The listing gets a short limit, so the real product
+    # path (no test hook) stalls a few seconds, not the usual 60 s.
+    t0 = time.monotonic()
+    r = w.status(capsys, "--dry-run", cmd=("remove",))  # the same plan `status` reports
+    d = r.json()
+    assert (r.code, d["would_remove"], d["reason"]) == (0, False, "locked")  # never opened
+    assert time.monotonic() - t0 < 30, "a fifo lock file must not cost the 60 s listing limit"
 
-    def capped(argv, **kw):  # noqa: ANN001, ANN003, ANN202
-        if "worktree" in argv:  # only the call that blocks on the fifo; others keep their limit
-            kw["timeout"] = min(kw.get("timeout") or 3, 3)
-            capped_calls.append(list(argv))
-        return run_git(argv, **kw)
 
-    w.git_runner = capped
-    assert w.st(capsys)["reason"] == "locked"  # never opened: no hang
-    assert capped_calls, "the capped runner was never used for a worktree call"
+def test_list_timeout_is_short_only_for_a_non_regular_lock_file(tmp_path: Path) -> None:
+    from wtctl import worktrees
+
+    common = tmp_path / "common"
+    admin = common / "worktrees" / "w"
+    assert worktrees.list_timeout(str(common)) == worktrees.LIST_TIMEOUT  # no admin directory
+    admin.mkdir(parents=True)
+    assert worktrees.list_timeout(str(common)) == worktrees.LIST_TIMEOUT  # no lock
+    (admin / "locked").write_text("reason\n")
+    assert worktrees.list_timeout(str(common)) == worktrees.LIST_TIMEOUT  # a regular lock file
+    (admin / "locked").unlink()
+    os.mkfifo(admin / "locked")
+    assert worktrees.list_timeout(str(common)) == worktrees.LOCK_FIFO_LIST_TIMEOUT
+    (admin / "locked").unlink()
+    (admin / "locked").symlink_to("/dev/zero")  # a symlink is not regular either (lstat)
+    assert worktrees.list_timeout(str(common)) == worktrees.LOCK_FIFO_LIST_TIMEOUT
 
 
 # -- baseline ----------------------------------------------------------------------------------

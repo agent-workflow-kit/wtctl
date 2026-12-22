@@ -175,6 +175,11 @@ def _repo(p: argparse.ArgumentParser) -> None:
     p.add_argument("repo", metavar="<repo-id>")
 
 
+def _locate(p: argparse.ArgumentParser) -> None:
+    _repo(p)
+    p.add_argument("--no-clone", action="store_true", help="never clone, whatever auto_clone says")
+
+
 def _label_edit(p: argparse.ArgumentParser) -> None:
     _target(p)
     p.add_argument("labels", nargs="+", metavar="k=v")
@@ -254,7 +259,7 @@ COMMANDS: tuple[Command, ...] = (
         dry_run=True,
         human_only=True,
     ),
-    Command("locate", ("locate",), "resolve a repo id to its clone", "#11", _repo),
+    Command("locate", ("locate",), "resolve a repo id to its clone", "#11", _locate),
     Command("clone", ("clone",), "clone a repo", "#11", _repo, dry_run=True),
     Command("label_add", ("label", "add"), "add labels", "#7", _label_edit, dry_run=True),
     Command("label_remove", ("label", "remove"), "remove labels", "#7", _label_edit, dry_run=True),
