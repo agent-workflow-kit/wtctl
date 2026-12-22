@@ -24,6 +24,7 @@ from . import (
     hooks,
     inuse,
     linkcheck,
+    localbase,
     reconcile_admin,
     reconcile_probe,
     reconcile_strays,
@@ -511,10 +512,12 @@ class Reconciler:
     def tips_for(self, rec: Record) -> tuple[Mirror | None, Tips | None]:
         """The clone's mirror and its refreshed tips (once per clone and run); a failed refresh
         is reported ``fetch_failed`` and nothing counts as pushed."""
+        if self.settings(rec).local_mode:
+            # local mode: containment in the base, never a mirror, never fetch_failed
+            return None, None
         if rec["remote"] is None:
             # made without a remote (a repo with no remote, or one that has a remote now): no
             # mirror and no fetch url, nothing counts as pushed and nothing is reported
-            # todo(#122): local-base containment for these records
             return None, None
         key = rec["clone_path"]
         if key not in self._tips:
@@ -528,6 +531,25 @@ class Reconciler:
                 self.report("fetch_failed", clone_path=key, message=msg)
             self._tips[key] = (mirror, tips)
         return self._tips[key]
+
+    def settings(self, rec: Record) -> Any:
+        return self.config.repo(rec["repo"])
+
+    def local_for(self, rec: Record) -> localbase.Containment | None:
+        """The containment of the record's base (read now) in a local-mode repo, else None."""
+        settings = self.settings(rec)
+        if not settings.local_mode:
+            return None
+        base = localbase.read_base(self.git, rec, settings)
+        return localbase.Containment(self.git, rec["common_dir"], base)
+
+    def verdict(self, rec: Record, info: dict[str, Any]) -> reconcile_admin.Verdict:
+        no_remote_now = rec["remote"] is None and self.settings(rec).remote is not None
+        return reconcile_admin.decide(
+            dict(rec), info, git=self.git, mirror_tips=lambda: self.tips_for(rec),
+            config=self.config, state=self.state,
+            local=self.local_for(rec), no_remote_now=no_remote_now,
+        )  # fmt: skip
 
     def branch_tip(self, rec: Record) -> str | None:
         if not rec["branch"]:
@@ -549,10 +571,7 @@ class Reconciler:
         if info["state"] == "absent":
             self.entry_absent(rec)
             return
-        verdict = reconcile_admin.decide(
-            dict(rec), info, git=self.git, mirror_tips=lambda: self.tips_for(rec),
-            config=self.config, state=self.state,
-        )  # fmt: skip
+        verdict = self.verdict(rec, info)
         if verdict.action == "keep":
             self.warnings.append(f"{rec['id']}: the admin entry was kept: {verdict.message}")
         elif verdict.action == "kept_unpushed":
@@ -604,6 +623,8 @@ class Reconciler:
             again = reconcile_probe.probe_entry(self.state, rec, self.budget)
             if again.status != "absent":
                 outcome = "the directory is not missing any more"
+            elif not self.still_deletable(rec, verdict):
+                outcome = "the base or the entry changed since the check"
             else:
                 outcome, _ = removal_delete.delete_admin(
                     self.state, dict(rec), self.budget, recheck
@@ -620,9 +641,28 @@ class Reconciler:
         if self.move(rec, "missing", "gone", "admin_entry_delete"):
             self.unpushed_branch(rec, tip)
 
+    def still_deletable(self, rec: Record, verdict: reconcile_admin.Verdict) -> bool:
+        """Local mode: the base may have been reset and the reflog may have grown while the audit
+        was prepared and the lease awaited, so the verdict is taken again, on the entry as it is
+        now, just before the deletion (as removal re-checks before its admin entry goes). With
+        local mode off the deletion's own re-check of the entry is all there is."""
+        if self.settings(rec).local_mode is False:
+            return True
+        info = reconcile_admin.inspect(dict(rec), self.budget)
+        if isinstance(info, fsafe.FsafeError) or info["state"] == "absent":
+            return False
+        again = self.verdict(rec, info)
+        return again.action == "delete" and again.head == verdict.head
+
     def unpushed_branch(self, rec: Record, tip: str | None) -> None:
-        """The record is gone; its branch is kept, and reported when its tip is not pushed."""
+        """The record is gone; its branch is kept, and reported when its tip is not pushed (in
+        local mode: not contained in the base)."""
         if tip is None:
+            return
+        local = self.local_for(rec)
+        if local is not None:
+            if not local.contains(tip).pushed:
+                self.report("gone_with_unpushed", id=rec["id"], branch=rec["branch"], tip=tip)
             return
         mirror, tips = self.tips_for(rec)
         if mirror is not None and tips is not None and mirror.is_pushed(tip, tips).pushed:
