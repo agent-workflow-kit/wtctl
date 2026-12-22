@@ -81,6 +81,7 @@ The reserved awkit codes only (0, 1, 2, 10, 11, 12, 13, 20, 21; no tool-specific
 
 - Config: `~/.config/wtctl/config.yaml` plus `config.d/*.yaml`; every key with its default in [config.example.yaml](config.example.yaml); per-repo overrides under `repos.<repo-id>`.
 - Hooks: `pre-create`, `post-create`, `pre-remove`, `post-remove`, `post-reconcile`, `post-baseline-accept` ([Hooks](docs/interface.md#hooks)).
+- Unattended use (a hook or script with no terminal: actor, holder, `--yes`, exit codes, refusals only a person clears): [Unattended use](docs/interface.md#unattended).
 - Locations: everything wtctl creates for you to work in is under `root` (default `~/wtctl`): `worktrees/`, `throwaway/`, `clones/`, each overridable ([Locations](docs/interface.md#locations)). They stay outside hidden home directories so isolated Claude sessions can run there.
 - Environment: `WTCTL_<KEY>` for top-level scalar keys (e.g. `WTCTL_ROOT`, `WTCTL_AUTO_CLONE`); hook variables `WTCTL_HOOK`, `WTCTL_ID`, `WTCTL_OBJECT_TYPE` ([Environment](docs/interface.md#environment)).
 - Credentials: wtctl never uses git credential helpers. **Private HTTPS repos need a token**: the variable named by `hosts.<host>.token_env` (e.g. `GH_TOKEN`), or `hosts.<host>.token_command` (an argv such as `[gh, auth, token]`), or use an SSH URL, which authenticates through your ssh-agent (`SSH_AUTH_SOCK`; ssh runs in batch mode, so keys need the agent and hosts need a `known_hosts` entry). See [Credentials](docs/interface.md#credentials).
