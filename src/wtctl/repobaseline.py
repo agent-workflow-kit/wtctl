@@ -70,6 +70,8 @@ class Item:
         if isinstance(self.detail, Detail) and self.bound is None:
             object.__setattr__(self, "bound", self.detail.bound)
             object.__setattr__(self, "bound_file", self.detail.file)
+        if self.bound_file is not None:
+            object.__setattr__(self, "bound_file", _printable(self.bound_file))
         # a name that is not valid UTF-8 (undecodable bytes arrive as lone surrogates) could not be
         # stored or printed: it becomes its bytes in hex behind a marker no real item starts with
         object.__setattr__(self, "path", _printable(self.path))
@@ -337,7 +339,7 @@ class Tree:
             st = self.anchor.fs.fstat(fd)
             sha, data = _read_fd(fd, self.budget, keep=False)
         except Stop as exc:
-            exc.file = "/".join(parts)
+            exc.file = "/".join(_printable(p) for p in parts)
             raise
         finally:
             os.close(fd)

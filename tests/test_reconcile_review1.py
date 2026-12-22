@@ -445,6 +445,9 @@ def test_a_reclaim_refused_for_its_baseline_settles_the_record_as_partial(w: RC)
     row = w.row(rec["id"])
     assert row["state"] == "partial" and row["admin_dir"] and row["dir_id"]
     assert row["baseline_digest"] is None and "nested_scan_limit" in row["last_error"]
+    # the position leads the note, so the 500-character cut cannot take it away
+    assert row["last_error"].startswith("the repo-config baseline could not be recorded at ")
+    assert len(row["last_error"]) <= 500
     assert w.reconciled()["changes"] == []
 
 

@@ -413,9 +413,13 @@ class Reconciler:
         where = ", ".join(f"{i['path']} ({i['detail']})" for i in shown)
         more = f" and {total - len(shown)} more" if total > len(shown) else ""
         remedy = unwind.remedy(shown, unwind.bound_notes(baseline.items))
+        # the positions come first, capped, so the 500-character cut cannot take the path away
+        # nor push the remedy (with the bound's own path and its setting) out of the note
+        if len(where) > 120:
+            where = where[:117] + "..."
         note = (
-            f"the repo-config baseline could not be recorded: {remedy}, or finish "
-            f"with `wtctl remove`; at {where}{more}"
+            f"the repo-config baseline could not be recorded at {where}{more}: {remedy}, "
+            "or finish with `wtctl remove`"
         )
         updates: dict[str, Any] = {"admin_dir": admin, "dir_id": dir_id, "last_error": note[:500]}
         if not rec["head_at_create"]:

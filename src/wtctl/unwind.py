@@ -62,38 +62,39 @@ def bound_notes(baseline_items: list[Any], limit: int = 5) -> list[str]:
             seen[i.bound] = fsafe.escape_for_details(where)
     notes = []
     for bound, path in list(seen.items())[:limit]:
-        value = next(i.bound_limit for i in baseline_items if i.bound == bound)
+        value = next((i.bound_limit for i in baseline_items if i.bound == bound), None)
         if bound == "entries":
-            notes.append(
-                f"the entry bound ({value} entries per computation) was exceeded at {path}"
-            )
+            what = "the entry bound" + (f" ({value} entries per computation)" if value else "")
         else:
             kind = "per-file" if bound == "file" else "total"
-            notes.append(f"the {kind} byte bound ({value} bytes) was exceeded at {path}")
+            what = f"the {kind} byte bound" + (f" ({value} bytes)" if value else "")
+        notes.append(f"{what} was exceeded at {path}")
     return notes
 
 
 def remedy(items: list[dict[str, str]], notes: list[str] | None = None) -> str:
     """What to do about positions that blocked the baseline."""
-    if any(i["detail"] == "mount_point" for i in items):
-        return (
-            "make the listed paths live on the clone's file system (a symlink to another device "
-            "or mount is refused at these positions), or remove the symlink, then run it again"
+    notes = notes or []
+    tail = []
+    if any("byte bound" in n for n in notes):
+        tail.append(
+            "no setting controls the byte bounds: shrink or untrack the file or files that "
+            "exceed them"
         )
+    if any("entry bound" in n for n in notes):
+        tail.append("raise remove.nested_scan_limit or shrink the listed trees")
+    if any(i["detail"] == "mount_point" for i in items):
+        mount = (
+            "make the listed paths live on the clone's file system (a symlink to another device "
+            "or mount is refused at these positions), or remove the symlink"
+        )
+        return "; ".join([mount, *notes, *tail]) + ", then run it again"
     if notes:
-        tail = []
-        if any("byte bound" in n for n in notes):
-            tail.append(
-                "no setting controls the byte bounds: shrink or untrack the file or files that "
-                "exceed them"
-            )
-        if any("entry bound" in n for n in notes):
-            tail.append("raise remove.nested_scan_limit or shrink the listed trees")
         return "; ".join([*notes, *tail]) + ", then run it again"
     return (
-        "a baseline bound or deadline was reached: shrink or untrack the listed trees "
-        "(remove.nested_scan_limit raises only the entry bound, nothing raises the byte bounds), "
-        "then run it again"
+        "a baseline position could not be read in full (unreadable, changed, or a deadline or "
+        "bound was reached): shrink or untrack the listed trees (remove.nested_scan_limit raises "
+        "only the entry bound, nothing raises the byte bounds), then run it again"
     )
 
 

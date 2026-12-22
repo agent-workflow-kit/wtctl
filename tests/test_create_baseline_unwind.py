@@ -400,6 +400,7 @@ def test_the_per_file_bound_is_named_with_its_value_and_path(
     assert ".claude/big0.bin" in msg
     assert "nested_scan_limit" not in msg
     assert "no setting" in msg and "untrack" in msg
+    assert "total byte bound" not in msg and "entry bound" not in msg
 
 
 def test_the_total_bound_is_named_with_its_value(
@@ -413,6 +414,7 @@ def test_the_total_bound_is_named_with_its_value(
     assert "total byte bound" in msg and "60000 bytes" in msg
     assert "nested_scan_limit" not in msg
     assert "no setting" in msg and "untrack" in msg
+    assert "per-file" not in msg and "entry bound" not in msg and ".claude/big" in msg
 
 
 def test_the_entry_bound_names_the_setting_that_controls_it(
@@ -425,3 +427,21 @@ def test_the_entry_bound_names_the_setting_that_controls_it(
     msg = _unwound(w, capsys)["message"]
     assert "entry bound" in msg and "30 entries" in msg
     assert "remove.nested_scan_limit" in msg
+    assert "byte bound" not in msg and "no setting" not in msg and "was exceeded at ." in msg
+
+
+def test_a_non_utf8_file_name_keeps_the_message_encodable(
+    w: CW,
+    capsys,  # noqa: ANN001
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    d = w.clone / ".claude"
+    d.mkdir()
+    (d.parent / os.fsdecode(b".claude/bad\xff.bin")).write_bytes(b"x" * 30000)
+    w.g(["add", "."])
+    w.g(["commit", "-q", "-m", "claude files"])
+    w.g(["push", "-q", "origin", "main"])
+    _bounds(monkeypatch, max_file=20000)
+    msg = _unwound(w, capsys)["message"]
+    msg.encode("utf-8")
+    assert "per-file byte bound" in msg and "\udcff" not in msg
