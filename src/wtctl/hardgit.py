@@ -404,10 +404,15 @@ def _check_path(path: str | os.PathLike[str], what: str) -> str:
     return text
 
 
-_RACY_NS = 50_000_000  # 50 ms, over any file system's timestamp granularity
+# A file changed less than this long ago is not trusted. 50 ms covers file systems with
+# sub-second timestamps; a timestamp that is a whole number of seconds signals a coarse file
+# system (1 s or 2 s granularity: HFS+, FAT, ext3, some NFS and FUSE), which gets the long window.
+_RACY_NS = 50_000_000
+_RACY_COARSE_NS = 2_500_000_000
+_SECOND_NS = 1_000_000_000
 
 
-def _stat_part(path: str) -> tuple | None:
+def _stat_part(path: str) -> tuple:
     try:
         st = os.stat(path)
     except OSError:
@@ -420,23 +425,35 @@ def _config_signature(git_dir: str) -> tuple | None:
 
     The global and system config are switched off in every command's environment, so the files
     are the repository's own: ``config`` and ``config.worktree`` of the git dir and, for a linked
-    worktree, of the common dir named by ``commondir``.
+    worktree, of the common dir named by ``commondir``. Directories are resolved with
+    ``realpath`` as git does (``sym/..`` is the parent of the symlink's target), and the resolved
+    paths are part of the signature, so a swapped symlink changes it.
     """
-    dirs = [git_dir]
+    real_git_dir = os.path.realpath(git_dir)
+    dirs = [real_git_dir]
+    commondir = os.path.join(real_git_dir, "commondir")
+    raw: bytes | None = None
     try:
-        with open(os.path.join(git_dir, "commondir"), "rb") as f:
-            raw = f.read(4096).decode("utf-8", "surrogateescape").strip()
-        dirs.append(os.path.normpath(os.path.join(git_dir, raw)))
+        with open(commondir, "rb") as f:
+            raw = f.read(4096)
+    except FileNotFoundError:
+        pass  # not a linked worktree
     except OSError:
-        pass
+        return None  # present but unreadable: git may read a common dir this cannot sign
+    if raw is not None:
+        text = raw.decode("utf-8", "surrogateescape").strip()
+        dirs.append(os.path.realpath(os.path.join(real_git_dir, text)))
     now = time.time_ns()
-    parts: list[tuple | None] = [_stat_part(os.path.join(git_dir, "commondir"))]
+    parts: list[tuple | None] = [_stat_part(commondir), (raw,)]
     for d in dirs:
         for name in ("config", "config.worktree"):
             part = _stat_part(os.path.join(d, name))
             parts.append(part)
-            if part[1] is not None and now - max(part[1], part[2]) < _RACY_NS:  # type: ignore[misc]
-                return None
+            if part[1] is not None:
+                mtime, ctime = part[1], part[2]
+                coarse = mtime % _SECOND_NS == 0 or ctime % _SECOND_NS == 0
+                if now - max(mtime, ctime) < (_RACY_COARSE_NS if coarse else _RACY_NS):
+                    return None
     return tuple(parts)
 
 
@@ -673,7 +690,7 @@ class Git:
         if scheme is not None and timeout is None:
             raise ValueError("a network git command needs a timeout")
         cmd = self.build(args, scheme=scheme, **kwargs)  # type: ignore[arg-type]
-        if args[0] == "config":
+        if list(args[:1]) == ["config"]:
             self._config_cache.clear()  # a config write: nothing listed before it may be reused
         limit = DEFAULT_TIMEOUT if timeout is None else timeout
         files: dict[str, object] = {}
