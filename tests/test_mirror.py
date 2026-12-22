@@ -599,7 +599,61 @@ def test_a_timeout_names_its_cause(w: World) -> None:
     failing(w, [GitResult(-9, b"", b"", timed_out=True)])
     with pytest.raises(WtctlError) as exc:
         w.refresh(w.mirror())
-    assert exc.value.fields["details"] == {"cause": "timeout"}
+    assert exc.value.fields["details"] == {
+        "cause": "timeout",
+        "operation": "mirror refresh",
+        "limit_setting": "clone_timeout",
+        "limit_seconds": 1800,
+    }
+    assert "mirror refresh" in exc.value.message and "clone_timeout" in exc.value.message
+
+
+SECRET_ERR = b"fatal: unable to access 'https://user:hunter2-token@forge.invalid/r.git/': timed out\n"
+
+
+def timeout_error(w: World, needle: str, *, warm: bool = False) -> WtctlError:
+    """The error of a refresh whose ``needle`` git call times out (after a good first refresh
+    when ``warm``), under distinct network and clone limits."""
+    w.build()
+    w.cfg = Config(network_timeout="7s", clone_timeout="90s")
+    hang = [False]
+
+    def runner(argv: list[str], **kw: object) -> GitResult:
+        if hang[0] and needle in argv:
+            return GitResult(-9, b"", SECRET_ERR, timed_out=True)
+        return run_git(argv, **kw)  # type: ignore[arg-type]
+
+    w.gateway = Gateway(git_runner=runner)
+    m = w.mirror()
+    if warm:
+        w.refresh(m)
+    hang[0] = True
+    with pytest.raises(WtctlError) as exc:
+        w.refresh(m)
+    return exc.value
+
+
+@pytest.mark.parametrize(
+    ("needle", "warm", "operation", "setting", "seconds"),
+    [
+        ("fetch", False, "mirror refresh", "clone_timeout", 90),
+        ("fetch", True, "mirror refresh", "network_timeout", 7),
+        ("ls-remote", False, "default-branch listing (ls-remote)", "network_timeout", 7),
+    ],
+)
+def test_a_timeout_names_the_operation_and_limit(
+    w: World, needle: str, warm: bool, operation: str, setting: str, seconds: int
+) -> None:
+    err = timeout_error(w, needle, warm=warm)
+    assert err.code == "fetch_failed" and err.exit_code == 12
+    assert err.fields["details"] == {
+        "cause": "timeout",
+        "operation": operation,
+        "limit_setting": setting,
+        "limit_seconds": seconds,
+    }
+    assert operation in err.message and f"{setting} limit of {seconds}s" in err.message
+    assert "hunter2" not in err.message and "hunter2" not in str(err.fields)
 
 
 def test_a_refused_login_is_auth_required(w: World) -> None:
@@ -781,4 +835,5 @@ def test_a_stalled_server_times_out_with_its_cause(w: World, server: Capture) ->
     with pytest.raises(WtctlError) as exc:
         w.refresh(w.mirror(url=url, environ=environ))
     assert exc.value.code == "fetch_failed"
-    assert exc.value.fields["details"] == {"cause": "timeout"}
+    details = exc.value.fields["details"]
+    assert details["cause"] == "timeout" and details["limit_seconds"] == 2

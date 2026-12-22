@@ -34,6 +34,7 @@ from . import urls
 from .config import Config
 from .credentials import (
     NetworkKind,
+    network_limit,
     fetch_target,
     prepare_network_auth,
     rejected_token_error,
@@ -523,11 +524,23 @@ class Mirror:
                 ),
                 retries=self.cfg.remove.fetch_retries,
             )  # fmt: skip
-            err = rejected_token_error(auth, outcome_error(outcome, result))
+            err = rejected_token_error(
+                auth,
+                outcome_error(
+                    outcome, result, operation="mirror refresh",
+                    limit=network_limit(self.cfg, fetch_kind),
+                ),
+            )  # fmt: skip
             if err is not None:
                 raise err
             listing = network(["ls-remote", "--symref", "--", url, "HEAD"], NetworkKind.NETWORK)
-            err = rejected_token_error(auth, outcome_error(classify_fetch(listing), listing))
+            err = rejected_token_error(
+                auth,
+                outcome_error(
+                    classify_fetch(listing), listing, operation="default-branch listing (ls-remote)",
+                    limit=network_limit(self.cfg, NetworkKind.NETWORK),
+                ),
+            )  # fmt: skip
             if err is not None:
                 raise err
         tips = self._read_tips()

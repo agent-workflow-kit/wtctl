@@ -389,6 +389,11 @@ def timeout_seconds(cfg: Config, kind: NetworkKind) -> float:
     return float(min(seconds, MAX_TIMEOUT_SECONDS))
 
 
+def network_limit(cfg: Config, kind: NetworkKind) -> tuple[str, int]:
+    """The setting that limits a network call and its value in seconds (for a timeout message)."""
+    return kind.value, int(timeout_seconds(cfg, kind))
+
+
 # Subcommands whose argv carries a remote or URL; each needs a literal ``--`` before it, so an
 # option-like URL can never be read as an option (``fetch_target`` already refuses such a URL).
 _NEEDS_SEPARATOR = frozenset({"clone", "fetch", "ls-remote", "push"})
