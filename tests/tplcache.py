@@ -5,6 +5,9 @@ tests build the identical one. ``copy_template`` builds it once (``build``, run 
 directory) and copies the tree for each caller; absolute paths git stored in config files are
 rewritten to the new location. Each pytest-xdist worker is its own process, so each builds its own
 template; nothing is shared between workers or tests (the copy is a full copy, no hard links).
+
+Only files named ``config`` are rewritten; reflogs, ``FETCH_HEAD`` and the like keep the template
+path. A template must therefore not contain worktrees, ``.git`` pointer files or alternates.
 """
 
 from __future__ import annotations

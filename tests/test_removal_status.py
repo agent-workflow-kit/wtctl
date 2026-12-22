@@ -13,7 +13,7 @@ import pytest
 from tests.createlib import REPO
 from tests.removallib import RW
 from tests.schemacheck import validate
-from wtctl.gateway import GitResult, ProcessInfo
+from wtctl.gateway import GitResult, ProcessInfo, run_git
 from wtctl.procscan import ProcScanner
 
 
@@ -173,14 +173,17 @@ def test_lock_file_that_is_a_directory_or_fifo_still_locks(w: RW, capsys) -> Non
     # Newer git opens a `locked` file to read its reason, so `git worktree list` blocks on a fifo
     # until the caller's 60 s limit; wtctl itself never opens it. Cap the limit (the outcome is the
     # same, only the wait shrinks).
-    from wtctl.gateway import run_git
+    capped_calls: list[list[str]] = []
 
     def capped(argv, **kw):  # noqa: ANN001, ANN003, ANN202
-        kw["timeout"] = min(kw.get("timeout") or 3, 3)
+        if "worktree" in argv:  # only the call that blocks on the fifo; others keep their limit
+            kw["timeout"] = min(kw.get("timeout") or 3, 3)
+            capped_calls.append(list(argv))
         return run_git(argv, **kw)
 
     w.git_runner = capped
     assert w.st(capsys)["reason"] == "locked"  # never opened: no hang
+    assert capped_calls, "the capped runner was never used for a worktree call"
 
 
 # -- baseline ----------------------------------------------------------------------------------

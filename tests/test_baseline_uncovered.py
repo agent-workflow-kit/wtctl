@@ -497,7 +497,7 @@ def test_a_real_tmpfs_target_in_a_private_mount_namespace(tmp_path: Path) -> Non
     env = {**os.environ, INNER: "1"}
     r = subprocess.run(
         ["unshare", "-Urm", sys.executable, "-m", "pytest", "-q", "-x", "-p", "no:cacheprovider",
-         f"{__file__}::test__inner_tmpfs"],
+         f"--basetemp={tmp_path / 'inner-bt'}", f"{__file__}::test__inner_tmpfs"],
         env=env, capture_output=True, text=True, timeout=300,
     )  # fmt: skip
     assert r.returncode == 0, r.stdout + r.stderr
