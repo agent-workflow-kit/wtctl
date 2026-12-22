@@ -1062,6 +1062,55 @@ def test_a_lease_lost_before_post_remove_runs_no_post_remove_and_writes_nothing(
     assert reservation(w)["teardown"] == "failed"  # what pre-remove left; nothing was written
 
 
+def test_a_lost_lease_leaves_last_refusal_untouched(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    stuck_refusal_then_success(w, capsys, rec)
+    seen: list[Remover] = []
+    real_locked = Remover._locked
+
+    def spy(self: Remover, r: Any) -> Any:
+        seen.append(self)
+        return real_locked(self, r)
+
+    real_post = removal_teardown.Teardown.check_post
+
+    def then_lose(self: Any) -> Any:
+        problem = real_post(self)
+        seen[-1].rlease.lost = True
+        return problem
+
+    monkeypatch.setattr(Remover, "_locked", spy)
+    monkeypatch.setattr(removal_teardown.Teardown, "check_post", then_lose)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    assert reservation(w)["last_refusal"] == "in_use"  # another invocation's record: not written
+
+
+@pytest.mark.parametrize(
+    ("flags", "human", "expected"), [((), False, "done"), (("--skip-teardown",), True, "skipped")]
+)
+def test_a_failing_last_refusal_write_never_changes_the_teardown_outcome(
+    w: CW,
+    capsys: pytest.CaptureFixture[str],
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    flags: tuple[str, ...],
+    human: bool,
+    expected: str,
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+
+    def broken(*a: Any, **k: Any) -> bool:
+        raise RuntimeError("database is locked")
+
+    monkeypatch.setattr("wtctl.state.State.set_last_refusal", broken)
+    r = remove(w, capsys, rec["id"], *flags, human=human)
+    assert r.code == 0, r.out
+    assert reservation(w)["teardown"] == expected
+
+
 # -- interrupts and lost leases before the delete (R8) -------------------------------------------
 
 

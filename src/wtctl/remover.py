@@ -1574,13 +1574,14 @@ class Remover:
                 self.state.release_unstarted(self.rid)
             return
         try:
-            self.state.set_last_refusal(self.rid, None)  # the record is removed: nothing refused
             if self.o.skip_teardown:
+                self._clear_last_refusal()
                 td.mark_skipped()
                 return
             if td.has_post:
                 problem = td.check_post()
                 if problem is not None:
+                    self._clear_last_refusal()
                     td.mark_failed()
                     self.warnings.append(
                         f"post-remove was not run: the teardown was refused ({problem.text()}); "
@@ -1592,6 +1593,7 @@ class Remover:
                         "post-remove was not run: the lease on the record was lost"
                     )
                     return
+                self._clear_last_refusal()
                 td.mark_running()
                 try:
                     result = td.run("post-remove", lease_ticker(self.rlease))
@@ -1613,6 +1615,8 @@ class Remover:
                         "failed and the reserved values are kept"
                     )
                     return
+            else:
+                self._clear_last_refusal()
             td.mark_complete()
         except Exception as exc:  # noqa: BLE001 - the worktree is gone; report, keep the values
             self.warnings.append(
@@ -1621,6 +1625,15 @@ class Remover:
             )
             with contextlib.suppress(Exception):
                 td.mark_failed()
+
+    def _clear_last_refusal(self) -> None:
+        """The record is removed: nothing is refused any more. Written only while the lease is
+        held (a lost lease means another invocation owns the record), and best effort: a failed
+        write must never replace the teardown outcome."""
+        if self.rlease.lost:
+            return
+        with contextlib.suppress(Exception):
+            self.state.set_last_refusal(self.rid, None)
 
     # -- log ----------------------------------------------------------------------------------
 
