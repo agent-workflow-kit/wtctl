@@ -22,7 +22,13 @@ DECL = {
 
 @pytest.fixture
 def w(tmp_path: Path, private_home: Path) -> CW:
-    return CW(tmp_path, private_home).build()
+    world = CW(tmp_path, private_home).build()
+    # the main checkout states every listed name (#128): values come from outside this file's
+    # declarations' ranges
+    (world.clone / ".env.local").write_text("DB_NAME=app\n")
+    with (world.clone / ".git" / "info" / "exclude").open("a") as f:  # `git add .` skips it
+        f.write(".env.local\n")
+    return world
 
 
 def push_files(w: CW, files: dict[str, str]) -> str:
@@ -199,7 +205,7 @@ def validate_cfg(w: CW, capsys: pytest.CaptureFixture[str]) -> Run:
 def commit_in_clone(w: CW, files: dict[str, str]) -> None:
     for name, text in files.items():
         (w.clone / name).write_text(text)
-    w.g(["add", "-f", "."])
+    w.g(["add", "-f", *files])  # not the main checkout's own (untracked) env file
     w.g(["commit", "-q", "-m", "setup"])
 
 

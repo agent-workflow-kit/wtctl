@@ -24,7 +24,9 @@ from .. import (
     hooks,
     naming,
     repobaseline,
+    setupenv,
     setupload,
+    setupvalues,
     unwind,
     worktrees,
 )
@@ -41,6 +43,7 @@ from ..state import (
     Conflict,
     Lease,
     Record,
+    ReservationRequest,
     State,
     check_holder,
     clone_lease,
@@ -189,6 +192,7 @@ class Creator:
         self.dry = ctx.dry_run
         self.warnings: list[str] = []
         self.settings = self.config.repo(opts.repo)
+        self.port_probe: Callable[[int], bool] = setupvalues.port_free  # tests substitute it
         self._created: list[str] = []
         self._written: dict[str, worktrees.UpstreamKey] = {}
         self._waited: set[str] = set()  # creating records whose creator was already waited for
@@ -308,6 +312,7 @@ class Creator:
                 labels=o.labels,
                 holders=[o.holder] if o.holder else [],
                 guard=self._check_record_overlap,
+                reserve=self._reservation(),
             )
         except Conflict as exc:  # another actor took the name or path since step 7 and 10
             raise WtctlError(
@@ -867,6 +872,7 @@ class Creator:
         A base commit the clone lacks is transferred first (not under ``--dry-run``, which
         warns that the declaration was not checked)."""
         self.setup: setupload.LoadedSetup | None = None
+        self.main_env: setupenv.MainEnv | None = None
         settings = self.settings
         if not settings.setup_opted_in or plan.start is None:
             return
@@ -889,10 +895,47 @@ class Creator:
             )
         except setupload.SetupError as exc:
             raise setupload.create_failed(exc) from None
-        # TODO(#128): read the main checkout's env files, reserve values (step 12)
+        if self.setup is None:  # an opted-in repo whose commit has no declaration
+            return
+        try:
+            self.main_env = setupenv.read_declared(self.res.clone_path, self.setup.declaration)
+        except setupload.SetupError as exc:
+            raise setupload.create_failed(exc) from None
+        for file, variable in setupenv.embedded(self.setup.declaration, self.main_env):
+            self.warnings.append(setupenv.embedded_message(file, variable))
         # TODO(#129): write the env files (step 13a); TODO(#130): pre-create and post-create
 
     # -- the record (step 12) ----------------------------------------------------------------
+
+    def _reservation(self) -> ReservationRequest | None:
+        """The values of an opted-in create, drawn inside the transaction that inserts the record
+        (step 12): never a value the main checkout has for a listed name, never one reserved by
+        any record of any repo, a port never one that cannot be bound now. No free value in 1000
+        candidates is ``create_failed``, ``details.cause: values_exhausted``; the transaction
+        rolls back, so no record or reservation exists."""
+        if self.setup is None:
+            return None
+        assert self.main_env is not None
+        decl = self.setup.declaration
+        main_values = list(self.main_env.values.values())
+
+        def draw(is_reserved: Callable[[str], bool]) -> list[setupvalues.ReservedValue]:
+            try:
+                return setupvalues.draw(decl, main_values, is_reserved, port_probe=self.port_probe)
+            except setupvalues.ValuesExhausted as exc:
+                raise setupvalues.exhausted_error(exc.variable) from None
+
+        return ReservationRequest(
+            repo=self.o.repo,
+            path=self.path,
+            commands={
+                event: {"run": list(s.run), "timeout": s.timeout}
+                for event, s in decl.scripts_by_event().items()
+            },
+            main_names=[v.name for v in decl.variables or []],
+            scripts=not self.o.no_bootstrap,
+            draw=draw,
+        )
 
     def _record_fields(self, plan: Plan, root: str) -> dict[str, Any]:
         res = self.res
@@ -1173,7 +1216,12 @@ class Creator:
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"the upstream of {plan.branch} was left ({exc})")
         try:
-            self.state.delete_record(record["id"], expected="creating")
+            # nothing wrote an env file or ran a script (TODO(#129), TODO(#130): they mark setup
+            # started first, and a started reservation is kept for teardown, #131); the release is
+            # in the delete's transaction
+            self.state.delete_record(
+                record["id"], expected="creating", release_unstarted=bool(self.setup)
+            )
         except Exception as exc:  # noqa: BLE001
             notes.append(f"record {record['id']} was left `creating` ({exc})")
         return notes
@@ -1322,7 +1370,9 @@ class Creator:
         notes = list(out.notes)
         if out.done:
             try:
-                if not self.state.delete_record(record["id"], expected="creating"):
+                if not self.state.delete_record(
+                    record["id"], expected="creating", release_unstarted=bool(self.setup)
+                ):
                     notes.append(f"record {record['id']} was not `creating` any more")
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"record {record['id']} was left `creating` ({exc})")
