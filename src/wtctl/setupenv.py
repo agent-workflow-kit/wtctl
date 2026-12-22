@@ -54,6 +54,21 @@ def _is_comment(line: str) -> bool:
     return line.lstrip(_BLANKS).startswith("#")
 
 
+def _closes(rest: str) -> bool:
+    """Whether the quote that opens ``rest`` is closed on the line; a quote preceded by an odd
+    number of backslashes is escaped and does not close it."""
+    quote = rest[0]
+    i = 1
+    while i < len(rest):
+        if rest[i] == "\\":
+            i += 2
+            continue
+        if rest[i] == quote:
+            return True
+        i += 1
+    return False
+
+
 def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assignment]:
     """The one assignment of each name of ``names``. A name with no assignment line, with two, or
     whose line does not follow the grammar is a :class:`SetupError` (``env_file``); the message
@@ -70,7 +85,7 @@ def parse_env(text: str, names: Collection[str], label: str) -> dict[str, Assign
             continue
         name = m.group("name")
         rest = line[m.end() :].lstrip(_BLANKS)
-        if rest[:1] in ("'", '"') and rest[0] not in rest[1:]:
+        if rest[:1] in ("'", '"') and not _closes(rest):
             # a quote that runs over the line break could hide or fake another assignment
             raise SetupError(
                 f"{label}: the line that assigns {name} opens a quote it does not close on "
@@ -216,13 +231,17 @@ def embedded(decl: SetupDeclaration, main: MainEnv) -> list[tuple[str, str]]:
 
 
 MAX_SHOWN = 200  # characters of a path in a message (schemas/cli/validate.json: 400 in all)
+MAX_VARIABLE_SHOWN = 48
 
 
 def embedded_message(file: str, variable: str) -> str:
     shown = _shown(file)
     if len(shown) > MAX_SHOWN:
         shown = shown[:MAX_SHOWN] + "..."
+    name = _shown(variable)
+    if len(name) > MAX_VARIABLE_SHOWN:
+        name = name[:MAX_VARIABLE_SHOWN] + "..."
     return (
-        f"setup_value_embedded: a line of {shown} other than the assignment of {variable} "
+        f"setup_value_embedded: a line of {shown} other than the assignment of {name} "
         "contains its main checkout value; that line keeps it in every worktree"
     )

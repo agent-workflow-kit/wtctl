@@ -430,6 +430,16 @@ def test_started_marks_and_release_unstarted(tmp_path: Path) -> None:
     insert(st, "wt-bbbbbbbb", request([("P", ".env", "2")]))
     assert st.release_unstarted("wt-aaaaaaaa") is True
     assert st.reservation("wt-aaaaaaaa") is None and not st.reserved_value("1")
+    c = sqlite3.connect(st.path)
+    assert (
+        c.execute("select count(*) from setup_values where record_id = 'wt-aaaaaaaa'").fetchone()[0]
+        == 0
+    )  # the value rows go with the reservation
+    assert (
+        c.execute("select count(*) from setup_values where record_id = 'wt-bbbbbbbb'").fetchone()[0]
+        == 1
+    )
+    c.close()
     assert st.release_unstarted("wt-aaaaaaaa") is False
     assert st.mark_setup_started("wt-bbbbbbbb") and st.mark_setup_started("wt-bbbbbbbb")
     assert st.release_unstarted("wt-bbbbbbbb") is False  # started: kept
@@ -881,6 +891,25 @@ def test_the_embedded_message_stays_within_the_schema_limit_for_a_long_path() ->
     assert len(msg) <= 400
     assert "..." in msg
     assert len(setupenv.embedded_message("\x1b" * 1024, "V" * 64)) <= 400
+    assert len(setupenv.embedded_message("\x1b" * 1024, "\x1b" * 64)) <= 400
+    assert len(setupenv.embedded_message("d/" * 512, "V" * 1000)) <= 400
+
+
+def test_the_embedded_message_names_the_variable() -> None:
+    msg = setupenv.embedded_message(".env", "DATABASE_NAME")
+    assert ".env" in msg and "DATABASE_NAME" in msg
+
+
+@pytest.mark.parametrize("line", ['A="x\\"', "A='x\\'", 'A="x\\\\\\"'])
+def test_a_quote_closed_only_by_an_escape_is_unclosed(line: str) -> None:
+    with pytest.raises(SetupError) as e:
+        parse(f"{line}\nPORT=3000\n", "PORT")
+    assert e.value.cause == "env_file" and "A" in e.value.message
+    assert "3000" not in e.value.message
+
+
+def test_closed_quoted_values_with_backslashes_still_parse() -> None:
+    assert parse('A="C:\\\\dir"\nB="a\\"b"\nPORT=3000\n', "PORT") == {"PORT": "3000"}
 
 
 def test_validate_reads_a_symlinked_configured_clone(
