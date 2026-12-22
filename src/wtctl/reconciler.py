@@ -509,7 +509,7 @@ class Reconciler:
         if rec["remote"] is None:
             # made without a remote (a repo with no remote, or one that has a remote now): no
             # mirror and no fetch url, nothing counts as pushed and nothing is reported
-            # todo(#121): local-base containment for these records
+            # todo(#122): local-base containment for these records
             return None, None
         key = rec["clone_path"]
         if key not in self._tips:
