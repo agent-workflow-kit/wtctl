@@ -404,6 +404,59 @@ def _check_path(path: str | os.PathLike[str], what: str) -> str:
     return text
 
 
+# A file changed less than this long ago is not trusted. 50 ms covers file systems with
+# sub-second timestamps; a timestamp that is a whole number of seconds signals a coarse file
+# system (1 s or 2 s granularity: HFS+, FAT, ext3, some NFS and FUSE), which gets the long window.
+_RACY_NS = 50_000_000
+_RACY_COARSE_NS = 2_500_000_000
+_SECOND_NS = 1_000_000_000
+
+
+def _stat_part(path: str) -> tuple:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return (path, None)
+    return (path, st.st_mtime_ns, st.st_ctime_ns, st.st_size, st.st_ino, st.st_dev)
+
+
+def _config_signature(git_dir: str) -> tuple | None:
+    """Stat signature of the config files git reads here, or None when it cannot be trusted.
+
+    The global and system config are switched off in every command's environment, so the files
+    are the repository's own: ``config`` and ``config.worktree`` of the git dir and, for a linked
+    worktree, of the common dir named by ``commondir``. Directories are resolved with
+    ``realpath`` as git does (``sym/..`` is the parent of the symlink's target), and the resolved
+    paths are part of the signature, so a swapped symlink changes it.
+    """
+    real_git_dir = os.path.realpath(git_dir)
+    dirs = [real_git_dir]
+    commondir = os.path.join(real_git_dir, "commondir")
+    raw: bytes | None = None
+    try:
+        with open(commondir, "rb") as f:
+            raw = f.read(4096)
+    except FileNotFoundError:
+        pass  # not a linked worktree
+    except OSError:
+        return None  # present but unreadable: git may read a common dir this cannot sign
+    if raw is not None:
+        text = raw.decode("utf-8", "surrogateescape").strip()
+        dirs.append(os.path.realpath(os.path.join(real_git_dir, text)))
+    now = time.time_ns()
+    parts: list[tuple | None] = [_stat_part(commondir), (raw,)]
+    for d in dirs:
+        for name in ("config", "config.worktree"):
+            part = _stat_part(os.path.join(d, name))
+            parts.append(part)
+            if part[1] is not None:
+                mtime, ctime = part[1], part[2]
+                coarse = mtime % _SECOND_NS == 0 or ctime % _SECOND_NS == 0
+                if now - max(mtime, ctime) < (_RACY_COARSE_NS if coarse else _RACY_NS):
+                    return None
+    return tuple(parts)
+
+
 @dataclass(frozen=True)
 class GitCommand:
     argv: list[str]
@@ -420,6 +473,11 @@ class Git:
     git_bin: str
     home: str
     filters: FilterPolicy = field(default_factory=FilterPolicy)
+    # (git_dir, work_tree, cwd) -> (stat signature, listing); see ``_list_config``. A copy made by
+    # ``dataclasses.replace`` starts empty (init=False), so no entry outlives its ``Git``.
+    _config_cache: dict[tuple[str, str | None, str], tuple[tuple, list]] = field(
+        default_factory=dict, init=False, repr=False, compare=False
+    )
 
     def __post_init__(self) -> None:
         _check_git_bin(self.git_bin)
@@ -427,6 +485,29 @@ class Git:
     # -- building ------------------------------------------------------------------------------
 
     def _list_config(self, git_dir: str, work_tree: str | None, cwd: str) -> list:
+        """The repository's config entries, from the cache only while no config file moved.
+
+        The signature (path, mtime, ctime, size, inode of every file git reads for this
+        repository, or its absence) is taken before the listing and compared at each use, so an
+        edit made after the listing (the confirmation gap, an agent at any time) is seen. A
+        file changed less than ``_RACY_NS`` before the signature is never trusted (a second edit
+        in the same clock tick could keep the same stat), and a config with ``include`` or
+        ``includeIf`` is never cached (its targets are files this signature does not cover).
+        """
+        key = (git_dir, work_tree, cwd)
+        sig = _config_signature(git_dir)
+        hit = self._config_cache.get(key)
+        if hit is not None and sig is not None and hit[0] == sig:
+            return list(hit[1])
+        self._config_cache.pop(key, None)
+        entries = self._list_config_fresh(git_dir, work_tree, cwd)
+        if sig is not None and not any(
+            k.lower().startswith(("include.", "includeif.")) for k, _ in entries
+        ):
+            self._config_cache[key] = (sig, list(entries))
+        return entries
+
+    def _list_config_fresh(self, git_dir: str, work_tree: str | None, cwd: str) -> list:
         cmd = self._assemble(
             ["config", "--list", "-z"],
             git_dir=git_dir,
@@ -609,6 +690,8 @@ class Git:
         if scheme is not None and timeout is None:
             raise ValueError("a network git command needs a timeout")
         cmd = self.build(args, scheme=scheme, **kwargs)  # type: ignore[arg-type]
+        if list(args[:1]) == ["config"]:
+            self._config_cache.clear()  # a config write: nothing listed before it may be reused
         limit = DEFAULT_TIMEOUT if timeout is None else timeout
         files: dict[str, object] = {}
         if stdin_path is not None:
