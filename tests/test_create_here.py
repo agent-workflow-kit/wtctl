@@ -391,3 +391,15 @@ def test_inside_the_dotgit_directory_is_refused(w: CW, capsys, monkeypatch) -> N
         monkeypatch.chdir(d)
         err(here_create(w, capsys), 10, "not_found")
     no_worktrees(w)
+
+
+def test_working_tree_with_git_directory_lookalike_files_is_found(w: CW) -> None:
+    # a tracked `HEAD` file with `objects/` and `refs/` directories at the root of a working tree
+    # (it has a `.git` entry) is not a git directory
+    (w.clone / "HEAD").write_text("ref: refs/heads/main\n")
+    (w.clone / "objects").mkdir()
+    (w.clone / "refs").mkdir()
+    from wtctl import here
+
+    found = here._find(str(w.clone.resolve()))
+    assert found.top == str(w.clone.resolve())

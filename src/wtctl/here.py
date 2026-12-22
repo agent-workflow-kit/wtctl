@@ -150,12 +150,14 @@ class _Where:
 
 def _find(cwd: str) -> _Where:
     for top in _ancestors(cwd):
-        if _looks_like_gitdir(top):
-            raise _no_repo(f"{_shown(top)} is a git directory, not a working tree")
         entry = os.path.join(top, ".git")
         try:
             st = os.lstat(entry)
         except FileNotFoundError:
+            # only a directory with no `.git` entry can be a git directory: a working tree may
+            # hold a `HEAD` file with `objects` and `refs` directories of its own
+            if _looks_like_gitdir(top):
+                raise _no_repo(f"{_shown(top)} is a git directory, not a working tree") from None
             continue
         except OSError as exc:
             raise _no_repo(f"cannot read {_shown(entry)}: {exc.strerror}") from None
