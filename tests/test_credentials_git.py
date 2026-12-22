@@ -493,7 +493,10 @@ def test_a_rejected_token_is_named_but_a_missing_one_is_not(
         ))  # fmt: skip
         server.requests.clear()
         result = ls_remote(git, mirror, cfg, auth, url)
-        err = rejected_token_error(auth, outcome_error(classify_fetch(result), result))
+        err = rejected_token_error(auth, outcome_error(
+            classify_fetch(result), result, operation="mirror refresh",
+            limit=("network_timeout", 120),
+        ))  # fmt: skip
         assert err is not None and err.code == "auth_required"
         assert expect in err.message
     assert rejected_token_error(auth, None) is None

@@ -27,6 +27,7 @@ from .context import Context, Result
 from .credentials import (
     NetworkAuth,
     NetworkKind,
+    network_limit,
     prepare_network_auth,
     rejected_token_error,
     run_network_git,
@@ -752,7 +753,13 @@ class ThrowawayCreator:
             owned_keys=OWNED_KEYS, git_dir=self.tgit, cwd=self.tgit, allow_shallow=True,
         )  # fmt: skip
         outcome = classify_fetch(result)
-        err = rejected_token_error(auth, outcome_error(outcome, result))
+        err = rejected_token_error(
+            auth,
+            outcome_error(
+                outcome, result, operation="throwaway fetch",
+                limit=network_limit(self.config, kind),
+            ),
+        )  # fmt: skip
         if err is not None:
             own = "\n".join(  # a server's own "remote:" lines are not git's answer
                 ln for ln in result.err.splitlines() if not ln.startswith("remote:")
