@@ -570,10 +570,10 @@ def test_a_record_made_without_scripts_runs_no_teardown_and_warns_with_its_value
 ) -> None:
     rec, out = made(w, capsys, tmp_path, None, None, "", "--no-bootstrap")
     assert not list(out.iterdir())
+    vals = {r_["name"]: r_["value"] for r_ in w.rows("SELECT name, value FROM setup_values")}
     r = remove(w, capsys, rec["id"])
     assert r.code == 0, r.out
     assert not list(out.iterdir())
-    vals = {r_["name"]: r_["value"] for r_ in w.rows("SELECT name, value FROM setup_values")}
     note = next(x for x in r.json()["warnings"] if "--no-bootstrap" in x)
     assert f"PORT={vals['PORT']}" in note and "pre-remove: ./scripts/down.sh" in note
     assert released(w)  # whatever was run by hand is the human's: the warning showed the values
