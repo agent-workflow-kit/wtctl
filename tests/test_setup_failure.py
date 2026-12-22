@@ -710,6 +710,8 @@ def test_a_lease_lost_between_pre_remove_and_post_remove_keeps_the_reservation(
     assert (out / "pre-remove.txt").exists() and not (out / "post-remove.txt").exists()
     assert w.count("setup_reservations") == 1 and w.count("setup_values") == 2
     assert reservation(w)["teardown"] == "failed"
+    # the record is left for reconcile: another invocation may own it now
+    assert [row["state"] for row in w.records()] == ["creating"]
 
 
 def test_post_remove_is_refused_when_pre_remove_made_the_main_checkout_hold_a_value(

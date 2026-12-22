@@ -1486,6 +1486,9 @@ class Creator:
                 notes += worktrees.remove_upstream(self.git, common, plan.branch, written)
             except Exception as exc:  # noqa: BLE001
                 notes.append(f"the upstream of {plan.branch} was left ({exc})")
+        if rlease is not None and rlease.lost:
+            # another invocation may own the record now: leave it `creating` for reconcile
+            return notes
         try:
             # a reservation of a setup that never started is released in the delete's transaction;
             # a started one only after a successful teardown (_release_after_unwind)
@@ -1717,7 +1720,11 @@ class Creator:
         if td is not None and td.state != "none":
             details["teardown"] = td.details()
         notes = list(out.notes)
-        if out.done:
+        if out.done and rlease.lost:
+            # another invocation may own the record now: leave it `creating` for reconcile
+            notes.append(f"record {record['id']} was left `creating` (the record lease was lost)")
+            msg = message(f"{what}; the worktree and what this create made were removed")
+        elif out.done:
             try:
                 if self.state.delete_record(
                     record["id"], expected="creating", release_unstarted=bool(self.setup)
