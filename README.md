@@ -60,7 +60,7 @@ wtctl baseline check <id|path>
 wtctl baseline accept <id|path> [--expect-digest D]
 wtctl adopt <path> [--repo <id>] [--name N] [--holder H] [--label k=v]...
 wtctl forget <id|path> [--holder H]
-wtctl locate <repo-id>
+wtctl locate <repo-id> [--no-clone]
 wtctl clone <repo-id>
 wtctl label add|remove <id|path> k=v...
 wtctl reconcile [--dry-run]
