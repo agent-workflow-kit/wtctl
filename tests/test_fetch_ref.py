@@ -222,7 +222,7 @@ def test_a_server_that_allows_filters_still_gives_a_complete_repository(w: FW) -
 def test_the_protocol_allowlist_of_the_fetch_is_https_only(w: FW) -> None:
     w.got("refs/heads/pr-branch")
     # the product's own env, before the test runner swapped the transport for a local path
-    for argv, env in w.runner.fetches():
+    for argv, _env in w.runner.fetches():
         assert FORK_URL in argv
     assert w.runner.fetches()
     seen = [env for argv, env in w.runner.calls if FORK_URL in argv]
@@ -537,7 +537,10 @@ def test_submodules_and_planted_config_run_nothing_and_clone_nothing(w: FW, tmp_
 
 
 def test_a_gitmodules_with_a_command_update_is_refused_by_the_fetch(w: FW, tmp_path: Path) -> None:
-    mods = f'[submodule "s"]\n\tpath = sub\n\turl = https://x.example.net/a/b\n\tupdate = !touch {tmp_path}/hit\n'
+    mods = (
+        '[submodule "s"]\n\tpath = sub\n\turl = https://x.example.net/a/b\n'
+        f"\tupdate = !touch {tmp_path}/hit\n"
+    )
     plant_fork(w, {".gitmodules": file_(mods), "sub": ("160000", w.shas["c1"])})
     assert w.failed(w.fetch_ref("refs/heads/evil"), 12)["code"] == "fetch_failed"
     assert not (tmp_path / "hit").exists() and leaks(w.troot) == []
