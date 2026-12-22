@@ -439,6 +439,7 @@ def run_event(
     runner: Callable[..., gateway.StepResult] = gateway.run_step,
     logs_root: Path | None = None,
     warn: Callable[[str], None] | None = None,
+    on_result: Callable[[str, ScriptResult], None] | None = None,
 ) -> ScriptResult:
     """Run one script: ``argv`` directly (no shell, no template), in its own session and process
     group, stdin ``/dev/null``, combined output capped to the last 64 KiB. On the timeout, or when
@@ -484,7 +485,7 @@ def run_event(
     if logged is None and warn is not None:
         warn(f"{event}: the log of the script could not be written")
     exit_ = res.returncode if res.returncode is not None and res.returncode >= 0 else None
-    return ScriptResult(
+    result = ScriptResult(
         event=event,
         exit=None if res.timed_out or stopped else exit_,
         duration_ms=int(res.duration * 1000),
@@ -497,6 +498,42 @@ def run_event(
         output_incomplete=res.output_incomplete,
         stopped=stopped,
     )
+    if on_result is not None:
+        on_result(record_id, result)
+    return result
+
+
+def script_logger(
+    journal: Any,
+    *,
+    actor: str | None,
+    repo: str | None,
+    decision_ids: Sequence[str],
+    warn: Callable[[str], None],
+) -> Callable[[str, ScriptResult], None]:
+    """An ``on_result`` callback that appends one ``setup_script`` log event per script run:
+    the event name, exit, duration in ms and the log path. Never the output, the command or a
+    value. A failed write only warns."""
+
+    def log(record_id: str, result: ScriptResult) -> None:
+        text = journal.log_best_effort(
+            "setup_script",
+            actor=actor,
+            level="info" if result.ok else "warn",
+            id=record_id,
+            repo=repo,
+            decision_ids=decision_ids,
+            details={
+                "event": result.event,
+                "exit": result.exit,
+                "duration_ms": result.duration_ms,
+                "log": result.log,
+            },
+        )
+        if text:
+            warn(text)
+
+    return log
 
 
 def relative_script(run0: str) -> str | None:
@@ -517,6 +554,7 @@ __all__ = [
     "ScriptResult",
     "log_path",
     "mask_list",
+    "script_logger",
     "private_script_dir",
     "read_worktree_script",
     "refused_result",

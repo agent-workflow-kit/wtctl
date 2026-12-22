@@ -30,7 +30,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Any
 
-from . import fsafe, setupenv
+from . import audit, fsafe, setupenv
 from .bootstrapper import open_worktree
 from .config import RepoSettings
 from .context import Context
@@ -50,6 +50,7 @@ from .setupscripts import (
     relative_script,
     run_event,
     script_env,
+    script_logger,
 )
 
 EVENTS = ("pre-remove", "post-remove")
@@ -102,6 +103,13 @@ class Teardown:
         self.reservation = reservation
         self.usable = usable
         self.warn = warn
+        self.on_result = script_logger(
+            audit.journal_for(ctx),
+            actor=ctx.actor.value,
+            repo=record["repo"],
+            decision_ids=ctx.decision_ids,
+            warn=warn,
+        )
         self.store = store or CopyStore()
         self.decl: SetupDeclaration | None = None
         self.load_problem: Problem | None = None
@@ -387,6 +395,7 @@ class Teardown:
             "term_grace": term_grace,
             "on_tick": on_tick,
             "warn": self.warn,
+            "on_result": self.on_result,
         }
         rel = relative_script(run[0])
         try:

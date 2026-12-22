@@ -55,6 +55,17 @@ def _epoch(ts: str | None) -> float | None:
         return None
 
 
+def _masked(reports: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The reports for a hook payload: every reserved value is ``[masked]`` (the ``--json`` output
+    keeps them). A copy; ``reports`` is not changed."""
+    out = []
+    for r in reports:
+        if r.get("kind") == "reservation_held":
+            r = {**r, "values": [{**v, "value": "[masked]"} for v in r.get("values", [])]}
+        out.append(r)
+    return out
+
+
 class Reconciler:
     def __init__(self, ctx: Context) -> None:
         self.ctx = ctx
@@ -189,7 +200,7 @@ class Reconciler:
             return
         payload = hooks.build_payload(
             "post-reconcile", object_type="reconcile", object_id=None, repo=None, labels=[],
-            changes=self.changes, reports=self.reports,
+            changes=self.changes, reports=_masked(self.reports),
         )  # fmt: skip
         env = hooks.hook_env(
             self.config, os.environ, hook="post-reconcile", object_id=None, object_type="reconcile"

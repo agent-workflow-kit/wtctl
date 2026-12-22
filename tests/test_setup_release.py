@@ -14,10 +14,13 @@ import pytest
 
 from tests.createlib import CW
 from tests.schemacheck import validate
-from tests.test_setup_create_scripts import ENV, state_dir
+from tests.test_setup_create_scripts import DOWN, ENV, push_scripts, script, state_dir
 from tests.test_setup_create_validate import opt_in
-from tests.test_setup_remove import made, refusal, remove
+from tests.test_setup_failure import decl_with, teardown_decl
+from tests.test_setup_remove import made, refusal, remove, reservation
+from wtctl import audit, removal_teardown
 from wtctl.gateway import Gateway
+from wtctl.remover import Remover
 from wtctl.state import State
 
 
@@ -294,3 +297,219 @@ def test_a_repo_that_is_not_opted_in_is_unchanged(
     assert out.code == 0 and not [x for x in out.json()["warnings"] if "teardown" in x]
     assert release(w, capsys, rec["id"]).code == 10
     assert w.cli(capsys, "reconcile").json()["reports"] == []
+
+
+# -- review round 1 (R1-R7) ---------------------------------------------------------------------
+
+
+def log_records(w: CW, event: str) -> list[dict[str, Any]]:
+    path = state_dir(w) / "log.jsonl"
+    rows = [json.loads(x) for x in path.read_text().splitlines()] if path.exists() else []
+    return [r for r in rows if r["event"] == event]
+
+
+def reserved_values(w: CW) -> list[str]:
+    return [r["value"] for r in w.rows("SELECT value FROM setup_values")]
+
+
+def spy_remover(monkeypatch: pytest.MonkeyPatch) -> list[Remover]:
+    seen: list[Remover] = []
+    real = Remover._locked
+
+    def spy(self: Remover, r: Any) -> Any:
+        seen.append(self)
+        return real(self, r)
+
+    monkeypatch.setattr(Remover, "_locked", spy)
+    return seen
+
+
+def boom_release(monkeypatch: pytest.MonkeyPatch) -> None:
+    def boom(self: State, record_id: str) -> bool:
+        raise RuntimeError("disk on fire")
+
+    monkeypatch.setattr(State, "release_reservation", boom)
+
+
+def test_the_post_reconcile_hook_payload_masks_held_values_but_the_output_keeps_them(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    vals = reserved_values(w)
+    assert vals
+    tombstone(w, rec["id"], "gone")  # held
+    other = w.create(capsys, "--name", "two")
+    assert other.code == 0, other.out
+    shutil.rmtree(other.json()["record"]["path"])  # something for reconcile to change
+    out = tmp_path / "hook.json"
+    w.top["hooks"] = {"post-reconcile": [{"cmd": f"cat > {out}"}]}
+    r = w.cli(capsys, "reconcile")
+    assert r.code == 0, r.out
+    held_reports = [x for x in r.json()["reports"] if x["kind"] == "reservation_held"]
+    assert {v["value"] for v in held_reports[0]["values"]} == set(vals)
+    payload = out.read_text()
+    assert json.loads(payload)["changes"]
+    sent = [x for x in json.loads(payload)["reports"] if x["kind"] == "reservation_held"]
+    assert sent and all(v["value"] == "[masked]" for v in sent[0]["values"])
+    assert all(v not in payload for v in vals)
+
+
+def test_a_failed_audit_write_still_cleans_logs_the_release_and_a_repeat_exits_10(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    tombstone(w, rec["id"], "gone")
+
+    def fail(self: audit.Journal, prepared: Any) -> Any:
+        raise audit.JournalIOError("audit.jsonl is not writable")
+
+    monkeypatch.setattr(audit.Journal, "commit_audit", fail)
+    r = release(w, capsys, rec["id"])
+    assert r.code == 1 and "already released" in r.json()["error"]["message"]
+    assert held(w) == 0 and w.count("setup_values") == 0 and not leftovers(w, rec["id"])
+    assert len(log_records(w, "release")) == 1
+    monkeypatch.undo()
+    assert release(w, capsys, rec["id"]).code == 10
+
+
+def with_create_scripts() -> dict[str, Any]:
+    return teardown_decl(**{"pre-create": script(DOWN), "post-create": script(DOWN)})
+
+
+def test_every_script_run_logs_one_setup_script_event_without_output_or_values(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path, with_create_scripts())
+    assert [x["details"]["event"] for x in log_records(w, "setup_script")] == [
+        "pre-create",
+        "post-create",
+    ]
+    vals = reserved_values(w)
+    assert remove(w, capsys, rec["id"]).code == 0
+    events = log_records(w, "setup_script")
+    assert [x["details"]["event"] for x in events] == [
+        "pre-create",
+        "post-create",
+        "pre-remove",
+        "post-remove",
+    ]
+    text = (state_dir(w) / "log.jsonl").read_text()
+    for e in events:
+        validate("wtctl/log.json", e)
+        assert e["id"] == rec["id"] and e["level"] == "info"
+        assert set(e["details"]) == {"event", "exit", "duration_ms", "log"}
+        assert e["details"]["exit"] == 0 and isinstance(e["details"]["duration_ms"], int)
+        assert e["details"]["log"].endswith(f"{e['details']['event']}.log")
+    assert all(v not in text for v in vals)
+    assert "down.sh" not in text  # no command text either
+
+
+def test_a_failing_script_logs_a_warn_setup_script_event(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    decl = teardown_decl(**{"pre-create": script(DOWN)})
+    push_scripts(w, decl, {DOWN: "#!/bin/sh\nexit 5\n"})
+    assert w.create(capsys, "--name", "bad").code != 0
+    e = log_records(w, "setup_script")[0]  # the teardown of the failed create logs its own
+    assert e["details"]["event"] == "pre-create"
+    assert e["level"] == "warn" and e["details"]["exit"] == 5
+    validate("wtctl/log.json", e)
+
+
+def test_a_release_failure_in_a_removal_without_teardown_keeps_the_values_and_warns(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # scripts are declared but none run at create: setup never started, so no teardown applies
+    rec, _ = made(w, capsys, tmp_path, {"version": 1, "scripts": {"post-remove": script(DOWN)}})
+    boom_release(monkeypatch)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    assert any(f"wtctl release {rec['id']}" in x for x in r.json()["warnings"])
+    assert held(w) == 1
+
+
+def test_a_lost_lease_before_mark_complete_without_post_remove_writes_nothing(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    decl = decl_with(**{"pre-remove": script(DOWN)})
+    rec, _ = made(w, capsys, tmp_path, decl)
+    seen = spy_remover(monkeypatch)
+    real = Remover._clear_last_refusal
+
+    def then_lose(self: Remover) -> None:
+        real(self)
+        if self.td_closed:  # the closing step of a teardown without post-remove
+            seen[-1].rlease.lost = True
+
+    monkeypatch.setattr(Remover, "_clear_last_refusal", then_lose)
+    assert remove(w, capsys, rec["id"]).code == 0
+    # still `failed` (what the run of pre-remove left): never `done`, and the values are kept
+    assert held(w) == 1 and reservation(w)["teardown"] == "failed"
+
+
+def test_a_lost_lease_keeps_the_reservation_when_releasing_after_a_teardown(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    seen = spy_remover(monkeypatch)
+    real = removal_teardown.Teardown.mark_complete
+
+    def then_lose(self: Any) -> Any:
+        out = real(self)
+        seen[-1].rlease.lost = True
+        return out
+
+    monkeypatch.setattr(removal_teardown.Teardown, "mark_complete", then_lose)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    assert held(w) == 1
+
+
+def test_a_failing_release_after_a_finished_teardown_keeps_the_values_and_warns(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    boom_release(monkeypatch)
+    r = remove(w, capsys, rec["id"])
+    assert r.code == 0, r.out
+    assert any(f"wtctl release {rec['id']}" in x for x in r.json()["warnings"])
+    assert held(w) == 1
+
+
+def test_a_lost_lease_keeps_the_reservation_of_a_removal_without_teardown(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    rec, _ = made(w, capsys, tmp_path, {"version": 1, "scripts": {"post-remove": script(DOWN)}})
+    seen = spy_remover(monkeypatch)
+    real = Remover._release_without_teardown
+
+    def lose_first(self: Remover) -> None:
+        seen[-1].rlease.lost = True
+        real(self)
+
+    monkeypatch.setattr(Remover, "_release_without_teardown", lose_first)
+    assert remove(w, capsys, rec["id"]).code == 0
+    assert held(w) == 1
+
+
+def test_a_repo_no_longer_opted_in_keeps_a_started_reservation_with_scripts_on(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    assert reservation(w)["started"] == 1 and reservation(w)["scripts"] == 1
+    w.repo_cfg.pop("setup")
+    assert remove(w, capsys, rec["id"]).code == 0
+    assert held(w) == 1 and w.count("setup_values") == 2
+
+
+@pytest.mark.parametrize(
+    "bad", ["wt-aaaaaaaa\nwt-bbbbbbbb", "wt-aaaaaaaa;ls", "wt-$(x)", "../x", "", "wt-aaaa"]
+)
+def test_injection_shaped_release_ids_exit_2_and_change_nothing(
+    w: CW, capsys: pytest.CaptureFixture[str], tmp_path: Path, bad: str
+) -> None:
+    rec, _ = made(w, capsys, tmp_path)
+    tombstone(w, rec["id"], "gone")
+    assert release(w, capsys, bad).code == 2
+    assert held(w) == 1 and w.count("setup_values") == 2 and not audits(w)
+    assert leftovers(w, rec["id"])

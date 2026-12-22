@@ -72,7 +72,14 @@ def reservation(w: CW) -> dict[str, Any]:
 
 def released(w: CW) -> bool:
     """No reservation, no value, no saved copy and no log is left."""
-    return w.count("setup_reservations") == 0 and w.count("setup_values") == 0
+    base = w.home / ".local" / "state" / "wtctl"
+    left = [
+        p
+        for d in ("setup-logs", "setup-scripts")
+        if (base / d).is_dir()
+        for p in (base / d).iterdir()
+    ]
+    return w.count("setup_reservations") == 0 and w.count("setup_values") == 0 and not left
 
 
 def refusal(r: Run) -> dict[str, Any]:

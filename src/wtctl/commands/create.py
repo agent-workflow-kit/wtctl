@@ -16,6 +16,7 @@ from collections.abc import Callable, Mapping
 from typing import Any
 
 from .. import (
+    audit,
     baselinesvc,
     bootstrapper,
     fsafe,
@@ -938,6 +939,13 @@ class Creator:
             clone_path=self.res.clone_path,
             path=self.path,
             warn=self.warnings.append,
+            on_result=setupscripts.script_logger(
+                audit.journal_for(self.ctx),
+                actor=self.ctx.actor.value,
+                repo=self.o.repo,
+                decision_ids=self.ctx.decision_ids,
+                warn=self.warnings.append,
+            ),
         )
 
     # -- the record (step 12) ----------------------------------------------------------------

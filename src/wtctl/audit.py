@@ -78,6 +78,7 @@ LOG_EVENTS = (
     "fetch",
     "hook",
     "release",
+    "setup_script",
 )
 LOG_LEVELS = ("info", "warn", "error")
 AUDIT_ACTIONS = (

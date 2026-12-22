@@ -86,7 +86,9 @@ class CreateScripts:
         term_grace: float = TERM_GRACE,
         environ: Mapping[str, str] | None = None,
         logs_root: Path | None = None,
+        on_result: Callable[[str, ScriptResult], None] | None = None,
     ) -> None:
+        self.on_result = on_result
         self.config, self.settings, self.state, self.setup = config, settings, state, setup
         self.main_env, self.repo, self.clone_path, self.path = main_env, repo, clone_path, path
         self.warn = warn
@@ -158,6 +160,7 @@ class CreateScripts:
             runner=self.runner,
             logs_root=self.logs_root,
             warn=self.warn,
+            on_result=self.on_result,
         )
 
     # -- the teardown after a failed create ----------------------------------------------------
@@ -246,6 +249,7 @@ class CreateScripts:
                     runner=self.runner,
                     logs_root=self.logs_root,
                     warn=self.warn,
+                    on_result=self.on_result,
                 )
         except ScriptRefused as exc:
             return refused_result(event, exc.message)

@@ -1623,6 +1623,8 @@ class Remover:
                     return
             else:
                 self._clear_last_refusal()
+            if self.rlease.lost:  # the record is another invocation's now: write nothing
+                return
             if td.mark_complete() == "done":
                 self._release_values()
             else:
@@ -1651,12 +1653,17 @@ class Remover:
         that is no longer opted in is kept. Never after a lost lease."""
         if self.rlease.lost:
             return
-        with contextlib.suppress(Exception):
+        try:
             held = self.state.reservation(self.rid)
             if held is None:
                 return
             if not held["started"] or not held["scripts"]:
                 self._release_values()
+        except Exception as exc:  # noqa: BLE001 - kept is safe
+            self.warnings.append(
+                f"the reserved values could not be released ({type(exc).__name__}); "
+                f"`wtctl release {self.rid}` frees them"
+            )
 
     def _release_values(self) -> None:
         """Drop the reservation, the saved script copies and the logs (the record is `removed`

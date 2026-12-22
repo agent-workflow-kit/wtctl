@@ -52,7 +52,11 @@ def run(ctx: Context) -> Result:
             raise _live(rid, "live")
         if status == "none":
             raise WtctlError("not_found", f"{rid} has no reserved values (already released?)")
-        journal.commit_audit(prepared)
+        audit_failed: audit.JournalIOError | None = None
+        try:
+            journal.commit_audit(prepared)
+        except audit.JournalIOError as exc:
+            audit_failed = exc  # the values are released already: finish the cleanup, then fail
         warnings = _clean(rid)
         warn = journal.log_best_effort(
             "release",
@@ -64,6 +68,11 @@ def run(ctx: Context) -> Result:
         )
         if warn:
             warnings.append(warn)
+        if audit_failed is not None:
+            raise audit.JournalIOError(
+                f"{audit_failed.message}; the reserved values of {rid} are already released "
+                "(its copies and logs were removed), so a second release finds nothing"
+            ) from audit_failed
     return _result(rid, names, dry=False, warnings=warnings)
 
 
@@ -78,7 +87,7 @@ def _live(rid: str, state: str) -> WtctlError:
 
 def _clean(rid: str) -> list[str]:
     """The saved script copies and the logs of the released reservation; a failure only warns
-    (what is left holds no value and is removed by the next release or reconcile)."""
+    (what is left holds no value and nothing removes it later: a second release exits 10)."""
     out: list[str] = []
     for what, fn in (("script copies", CopyStore().remove), ("logs", remove_logs)):
         try:
