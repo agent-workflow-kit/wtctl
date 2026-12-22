@@ -89,7 +89,7 @@ def _forge_vars() -> list[EnvVar]:
             ),
             EnvVar(
                 f.var("TOKEN_COMMAND"),
-                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory ({'default: gh auth token --hostname {host}' if f.key == 'github' else 'required for the token_command test'}); gh and glab may only run `auth token`",
+                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory ({'default: gh auth token --hostname {host}' if f.key == 'github' else 'required for the token_command test'}); gh may only run `auth token`, glab only `auth token` or `config get token`",
             ),
             EnvVar(
                 f.var("CONFIG_DIR"),
@@ -121,6 +121,13 @@ _RESERVED_ENV_RE = re.compile(
     r"(?:XDG|GIT|SSH|WTCTL|LC|LD|PYTHON|SSL|CURL|GCM|GH|GLAB)_.*|(?i:.*_PROXY))"
 )
 ALLOWED_TOKEN_COMMAND_CLIS = frozenset({"gh", "glab"})
+# The only subcommands of each forge CLI that may run as a token command, each read-only and
+# printing the stored token to stdout. ``glab`` 1.141 has no ``auth token``; ``glab config get
+# token`` (optionally with ``--host``) is its read-only equivalent (checked on glab 1.53.0).
+ALLOWED_TOKEN_COMMAND_FORMS: dict[str, tuple[tuple[str, ...], ...]] = {
+    "gh": (("auth", "token"),),
+    "glab": (("auth", "token"), ("config", "get", "token")),
+}
 # Programs that run whatever they are given: never a token command (``sh -c ...`` and the like).
 REFUSED_TOKEN_COMMAND_PROGRAMS = frozenset(
     {"sh", "bash", "zsh", "dash", "env", "xargs", "perl", "ruby", "node", "busybox"}
@@ -190,14 +197,18 @@ def token_command(forge: Forge, environ: Mapping[str, str] | None = None) -> lis
 
 
 def token_command_is_read_only(argv: list[str]) -> bool:
-    """A forge CLI may only run ``auth token``: nothing else of ``gh`` or ``glab`` is ever run
-    with the maintainer's credentials. Shells, interpreters and wrappers that run an arbitrary
-    program (``sh``, ``env``, ``xargs``, ``python*``, ...) are refused outright."""
+    """A forge CLI may only run the forms in ALLOWED_TOKEN_COMMAND_FORMS (``gh auth token``;
+    ``glab auth token`` or ``glab config get token``): nothing else of ``gh`` or ``glab`` is ever
+    run with the maintainer's credentials. Shells, interpreters and wrappers that run an
+    arbitrary program (``sh``, ``env``, ``xargs``, ``python*``, ...) are refused outright."""
     program = os.path.basename(argv[0])
     if program in REFUSED_TOKEN_COMMAND_PROGRAMS or program.startswith("python"):
         return False
     if program in ALLOWED_TOKEN_COMMAND_CLIS:
-        return argv[1:3] == ["auth", "token"]
+        return any(
+            tuple(argv[1 : 1 + len(form)]) == form
+            for form in ALLOWED_TOKEN_COMMAND_FORMS[program]
+        )
     return True
 
 
@@ -306,7 +317,7 @@ def unmet(
         if argv is None:
             return (
                 f"set {forge.var('TOKEN_COMMAND')} to a JSON argv "
-                "(gh and glab may only run `auth token`)"
+                "(gh may only run `auth token`; glab only `auth token` or `config get token`)"
             )
         if not which(argv[0]):
             return f"the {argv[0]} binary is not on PATH"
