@@ -80,19 +80,32 @@ def _failed(stderr: str, rc: int = 128, **kw: Any) -> Any:
     return GitResult(rc, b"", stderr.encode(), **kw)
 
 
-def _error(stderr: str, code: str = "fetch_failed", rc: int = 128, **kw: Any) -> Any:
+def _error_from(r: Any, code: str = "fetch_failed") -> Any:
     from wtctl.hardgit import classify_fetch, outcome_error
 
-    r = _failed(stderr, rc, **kw)
     return outcome_error(classify_fetch(r), r, failure_code=code)
 
 
+def _error(stderr: str, code: str = "fetch_failed", rc: int = 128, **kw: Any) -> Any:
+    return _error_from(_failed(stderr, rc, **kw), code)
+
+
 def test_the_refusal_carries_no_credential_or_url() -> None:
-    err = _error(ID_LINE + "fatal: unable to access 'https://user:tok@host/x.git/': failed\n")
+    """Scrub the stderr as ``run_network_git`` does (``NetworkAuth.scrub``) before classifying."""
+    from wtctl.credentials import NetworkAuth, Secret
+
+    token = "s3cr3t-tok-0123"
+    raw_url = f"https://user:{token}@host/x.git/"
+    raw = _failed(ID_LINE + f"fatal: unable to access '{raw_url}': failed\n")
+    assert token.encode() in raw.stderr  # the premise: the unscrubbed text does carry it
+    auth = NetworkAuth("https", hostport="host", _token=Secret(token))
+    err = _error_from(auth.scrub(raw))
     assert err is not None
-    text = repr(err.fields)
     assert err.fields["details"]["fsck_id"] == "zeroPaddedFilemode"
-    assert "tok" not in text and "://" not in text and "user" not in text
+    # the message and the details are both checked (``fields`` holds only the details)
+    for text in (err.message, repr(err.fields["details"])):
+        assert token not in text and "user:tok" not in text and raw_url not in text
+    assert "://" not in err.fields["details"]["hint"]
 
 
 @pytest.mark.parametrize("code", ["fetch_failed", "clone_failed"])
