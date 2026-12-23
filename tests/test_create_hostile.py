@@ -585,3 +585,62 @@ def test_golden_json_shape(w: CW, capsys) -> None:  # noqa: ANN001
         "missing_since": None, "removed_at": None, "last_error": None,
     }  # fmt: skip
     assert set(data) == {"record", "branch_action", "bootstrap", "reused", "warnings", "dry_run"}
+
+
+# -- #195: a last path component git would name an unusable admin entry is refused up front ------
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{root}/ {name}",
+        "{root}/{name}\u00e9\u4e2d",
+        "{root}/{{name}}",
+        "{root}/-{name}",
+        "{root}/.{name}",
+        "{root}/example.test/org/x/\u00e9{name}",
+        "{root}/{name}" + "\u00e9" * 300,
+    ],
+)
+@pytest.mark.parametrize("dry", [False, True])
+def test_an_unusable_last_component_exits_2_before_any_change(
+    w: CW,
+    capsys,  # noqa: ANN001
+    template: str,
+    dry: bool,
+) -> None:
+    w.top["worktree_path"] = template
+    before = (w.admin_entries(), w.refs(), w.worktree_paths())
+    r = w.create(capsys, *(["--dry-run"] if dry else []))
+    assert r.code == 2, r.out
+    assert "last path component" in r.json()["error"]["message"]
+    assert w.records() == []
+    assert (w.admin_entries(), w.refs(), w.worktree_paths()) == before
+    assert not (w.root / "worktrees").exists()
+
+
+def test_a_per_repo_template_is_checked_too(w: CW, capsys) -> None:  # noqa: ANN001
+    w.repo_cfg["worktree_path"] = "{root}/ {name}"
+    r = w.create(capsys)
+    assert r.code == 2 and w.records() == []
+
+
+def test_a_last_component_git_rewrites_to_a_usable_name_still_works(w: CW, capsys) -> None:  # noqa: ANN001
+    w.top["worktree_path"] = "{root}/example.test/org/repo/x {name}"
+    rec = ok(w.create(capsys, "--name", "n1"))["record"]
+    assert rec["state"] == "active" and rec["path"].endswith("/x n1")
+    assert w.admin_entries() == ["x-n1"]
+
+
+def test_a_stuck_creating_record_is_still_reconciled_under_a_now_refused_template(
+    w: CW,
+    capsys,  # noqa: ANN001
+) -> None:
+    rid = w.plant_creating(branch=None, name=" odd")  # as an older version left it
+    w.top["worktree_path"] = "{root}/ {name}"
+    assert w.create(capsys).code == 2
+    rr = w.cli(capsys, "reconcile")
+    assert rr.code == 0, rr.out
+    assert [r["id"] for r in w.records()] == [rid]
+    w.top["worktree_path"] = "{root}/{host}/{path}/{name}"
+    assert ok(w.create(capsys, "--name", "fine"))["record"]["state"] == "active"

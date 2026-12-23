@@ -141,3 +141,73 @@ def test_render_path_refuses_a_newline() -> None:
         naming.render_path(
             "{root}/a\nb", root="/r", host="h", path="p", name="n", record_id="wt-aaaaaaaa"
         )
+
+
+# -- the last component must become an admin entry name wtctl accepts (#195) ---------------------
+
+
+def _render(template: str) -> str:
+    return naming.render_path(
+        template, root="/r", host="h", path="p", name="n", record_id="wt-aaaaaaaa"
+    )
+
+
+@pytest.mark.parametrize(
+    ("template", "want"),
+    [
+        ("{root}/{name}", "/r/n"),
+        ("{root}/x {name}", "/r/x n"),  # git turns the space into `-`: accepted today
+        ("{root}/a:b~c^d?e*f[g\\h{name}", "/r/a:b~c^d?e*f[g\\hn"),  # every one git replaces
+        ("{root}/a\tb{name}", "/r/a\tbn"),  # a control character git replaces
+        ("{root}/{name}\x1b[0m\x07", "/r/n\x1b[0m\x07"),  # ESC, `[` and BEL are all replaced
+        ("{root}/x/{name}.lock", "/r/x/n.lock"),
+        ("{root}/{name}..x", "/r/n..x"),
+        ("{root}/{name}.", "/r/n."),
+        ("{root}/{name}/", "/r/n"),
+        ("{root}/{name}.-_", "/r/n.-_"),
+        ("{root}/" + "a" * 200 + "{name}", "/r/" + "a" * 200 + "n"),
+    ],
+)
+def test_render_path_keeps_a_last_component_git_names_acceptably(template: str, want: str) -> None:
+    assert _render(template) == want
+
+
+@pytest.mark.parametrize(
+    "template",
+    [
+        "{root}/ {name}",  # git turns a leading space into `-`
+        "{root}/\t{name}",
+        "{root}/-{name}",  # a leading dash
+        "{root}/.{name}",  # a leading dot
+        "{root}/{name}\u00e9\u4e2d",  # non-ASCII
+        "{root}/{{name}}",  # git keeps `{`
+        "{root}/{{{name}",
+        "{root}/@{name}",
+        "{root}/{name}@{x",
+        "{root}/{name}\u2024x",  # a one-dot-leader lookalike for `.`
+        "{root}/\uff41{name}",  # a fullwidth `a`
+        "{root}/{name}\u00a0x",  # no-break space (git keeps it)
+        "{root}/{name}'",
+        "{root}/{name}\x80",
+        "{root}/{name}\u202e",  # a bidi override
+        "{root}/x/\u00e9",
+        "{root}/{name}/ ",  # a trailing space is kept literally
+        "{root}/" + "\u00e9" * 300,
+        "{root}/{name}\U0001f600",
+    ],
+)
+def test_render_path_refuses_a_last_component_that_is_not_an_admin_name(template: str) -> None:
+    with pytest.raises(ValueError, match="last path component"):
+        _render(template)
+
+
+@pytest.mark.parametrize("template", ["{root}/{name}/..", "{root}/{name}/."])
+def test_render_path_dot_components_are_still_refused(template: str) -> None:
+    with pytest.raises(ValueError):
+        _render(template)
+
+
+@pytest.mark.parametrize("template", ["{root}/{name}\x00", "{root}/{name}\n"])
+def test_render_path_nul_and_newline_keep_their_own_refusal(template: str) -> None:
+    with pytest.raises(naming.PathNewlineError):
+        _render(template)

@@ -10,6 +10,8 @@ import posixpath
 import re
 from collections.abc import Iterator
 
+from .worktrees import ADMIN_NAME
+
 
 class PathNewlineError(ValueError):
     """A rendered path holds a newline or NUL (git 2.34's porcelain is line-based)."""
@@ -22,6 +24,9 @@ MAX_SUFFIX = 1000  # candidates tried before create gives up on finding a free n
 _OUTSIDE = re.compile(r"[^A-Za-z0-9._-]")
 _RUNS = re.compile(r"-{2,}")
 _BRANCH_VARS = ("name", "id", "date")
+# What `git worktree add` turns into `-` when it names the admin entry after the last path
+# component: whitespace and control characters, DEL and the characters a ref name refuses.
+_GIT_REPLACED = re.compile(r"[\x00-\x20\x7f~^:?*\[\\]")
 
 
 def name_from_branch(branch: str) -> str:
@@ -84,4 +89,18 @@ def render_path(
     if norm != rendered.rstrip("/"):
         # a `..` or `//` that normalization would change is a template bug or an attack
         raise ValueError(f"the rendered path {rendered!r} is not normalized")
+    _check_admin_name(norm)
     return norm
+
+
+def _check_admin_name(path: str) -> None:
+    """Refuse a path whose last component cannot become an admin entry name wtctl accepts: git
+    names the entry after it, and create would otherwise fail after ``git worktree add``."""
+    last = posixpath.basename(path)
+    entry = _GIT_REPLACED.sub("-", last)
+    if not ADMIN_NAME.fullmatch(entry):
+        raise ValueError(
+            f"the last path component {last!r} is not usable: it must begin with an ASCII letter "
+            "or digit and hold only ASCII letters, digits, '.', '_' and '-' (git replaces "
+            "whitespace, control characters and ~ ^ : ? * [ \\ with '-')"
+        )
