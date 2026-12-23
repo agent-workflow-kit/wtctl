@@ -97,7 +97,8 @@ def test_the_record_id_keeps_equal_names_apart_at_one_component(w: CW, capsys) -
 
 
 def test_the_same_name_in_two_repos_collides_without_a_variable_that_tells_them_apart(
-    w: CW, capsys  # noqa: ANN001
+    w: CW,
+    capsys,  # noqa: ANN001
 ) -> None:
     cfg = two_kinds(w, "{root}/{name}", "{root}/{name}")
     assert create(capsys, cfg, REPO, "same").code == 0
@@ -107,7 +108,8 @@ def test_the_same_name_in_two_repos_collides_without_a_variable_that_tells_them_
 
 
 def test_a_per_repo_template_with_the_repo_path_keeps_equal_names_apart(
-    w: CW, capsys  # noqa: ANN001
+    w: CW,
+    capsys,  # noqa: ANN001
 ) -> None:
     cfg = two_kinds(w, "{root}/repo-{name}", "{root}/app-{name}")
     assert create(capsys, cfg, REPO, "same").code == 0
@@ -133,7 +135,9 @@ def test_an_invalid_per_repo_template_exits_2_naming_the_key(home: Path, templat
 
 @pytest.mark.parametrize("template", ["{root}/{name}", "{root}/{id}", "{root}/{path}-{name}"])
 def test_a_valid_per_repo_template_loads(home: Path, template: str) -> None:
-    c = load_config(cfg_file(home, json.dumps({"repos": {"h.com/o/r": {"worktree_path": template}}})))
+    c = load_config(
+        cfg_file(home, json.dumps({"repos": {"h.com/o/r": {"worktree_path": template}}}))
+    )
     assert c.repo("h.com/o/r").worktree_path == template
 
 
@@ -145,7 +149,8 @@ def test_the_resolution_chain(home: Path) -> None:
     c = load_config(
         cfg_file(
             home,
-            'worktree_path: "{root}/g/{name}"\nrepos:\n  h.com/o/r:\n    worktree_path: "{root}/{name}"\n',
+            'worktree_path: "{root}/g/{name}"\n'
+            'repos:\n  h.com/o/r:\n    worktree_path: "{root}/{name}"\n',
         )
     )
     assert c.repo("h.com/o/r").worktree_path == "{root}/{name}"
@@ -157,7 +162,9 @@ def test_the_env_override_applies_to_repos_without_the_key(
 ) -> None:
     monkeypatch.setenv("WTCTL_WORKTREE_PATH", "{root}/env/{name}")
     c = load_config(
-        cfg_file(home, 'repos:\n  h.com/o/r:\n    worktree_path: "{root}/{name}"\n  h.com/o/s: {}\n')
+        cfg_file(
+            home, 'repos:\n  h.com/o/r:\n    worktree_path: "{root}/{name}"\n  h.com/o/s: {}\n'
+        )
     )
     assert c.repo("h.com/o/r").worktree_path == "{root}/{name}"
     assert c.repo("h.com/o/s").worktree_path == "{root}/env/{name}"
