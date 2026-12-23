@@ -27,7 +27,7 @@ import stat
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import Any
 
-from . import fsafe, fsafe_child, gateway, removalfs
+from . import bootdetect, fsafe, fsafe_child, gateway, removalfs
 from .errors import WtctlError
 from .hardgit import Git, PorcelainError, parse_status_v2
 from .setupenv import assigns_any
@@ -1059,6 +1059,7 @@ class Outcome:
     tracked_changes: list[str]
     copied: list[Copied]
     script: Any = None  # what ``after_steps`` returned (the ``post-create`` script's result)
+    nothing_to_run: bool = False  # ``bootstrap.detect`` found no lockfile: no step ran, no state
 
 
 _UNSTORABLE = ("unhashed:", "special:")
@@ -1079,6 +1080,7 @@ def run_bootstrap(
     environ: Mapping[str, str] | None = None,
     setup_values: Sequence[Mapping[str, str]] = (),
     after_steps: Callable[[Worktree], Any] | None = None,
+    steps: Sequence[Any] | None = None,
 ) -> Outcome:
     """Bootstrap steps 1 to 5 on the worktree of ``record``.
 
@@ -1089,6 +1091,11 @@ def run_bootstrap(
     competitors alone. ``after_steps`` (the ``post-create`` setup script) runs with the open
     worktree after the steps when none failed and before the second snapshot, so what it creates
     is bootstrap-created too; its return value is ``Outcome.script``.
+
+    ``steps`` are the steps to run, already decided by the caller (create detects them once and
+    hands them over); None means the configured steps, or, with ``bootstrap.detect`` and none
+    configured, the steps detected from the lockfiles of the worktree's HEAD (a re-run). Nothing
+    detected sets ``Outcome.nothing_to_run``.
     """
     caller = os.environ if environ is None else environ
     env = step_env(
@@ -1120,9 +1127,22 @@ def run_bootstrap(
                 )
         results: list[dict[str, Any]] = []
         failed = False
+        nothing_to_run = False
         if run_the_steps:
+            to_run: Sequence[Any] = steps if steps is not None else settings.bootstrap.steps
+            if steps is None and not to_run and settings.bootstrap.detect:
+                files = bootdetect.read_root_files(
+                    git, "HEAD", git_dir=wt.admin_dir, work_tree=wt.path
+                )
+                if files is None:
+                    warn("bootstrap.detect: the lockfiles of the worktree could not be read")
+                to_run, _ = bootdetect.effective_steps([], True, files)
+                if not to_run:
+                    nothing_to_run = True
+                    if files is not None:
+                        warn("bootstrap.detect: no lockfile detected; no step was run")
             results, failed = run_steps(
-                settings.bootstrap.steps,
+                to_run,
                 env=env,
                 cwd=wt.cwd,
                 mask=sorted(mask_values(config, caller, env)),
@@ -1164,6 +1184,7 @@ def run_bootstrap(
         tracked_changes=tracked,
         copied=copied,
         script=script,
+        nothing_to_run=nothing_to_run,
     )
 
 

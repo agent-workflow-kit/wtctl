@@ -212,6 +212,7 @@ class RepoBootstrap(_Model):
     env: dict[EnvName, StrictStr] = Field(default_factory=dict)
     pass_env: list[EnvName] = Field(default_factory=list)
     steps: list[BootstrapStep] = Field(default_factory=list)
+    detect: StrictBool = False
 
     @model_validator(mode="after")
     def _pass_env_unique(self) -> RepoBootstrap:

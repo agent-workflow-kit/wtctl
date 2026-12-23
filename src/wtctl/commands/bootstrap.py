@@ -68,7 +68,7 @@ def run(ctx: Context) -> Result:
         )
         settings = config.repo(record["repo"])
         git = with_filters(git, settings.allow_filters, ctx.gateway, warnings.append)
-        if not a.copy_env and not settings.bootstrap.steps:
+        if not a.copy_env and not settings.bootstrap.steps and not settings.bootstrap.detect:
             warnings.append("no bootstrap steps are configured; only the snapshots were taken")
         try:
             outcome = bootstrapper.run_bootstrap(
@@ -87,14 +87,18 @@ def run(ctx: Context) -> Result:
                 raise WtctlError(
                     "busy", f"the lease on {record['id']} was lost during bootstrap; nothing stored"
                 )
-            record = state.record_bootstrap(
-                record["id"],
-                expected=BOOTSTRAPPABLE,
-                state=outcome.state,
-                steps=outcome.steps,
-                paths=outcome.paths,
-                nested=outcome.nested,
-            )
+            if not outcome.nothing_to_run or outcome.paths or outcome.nested:
+                # bootstrap.detect found no lockfile: no step ran, so the recorded state stays;
+                # but this run is stored (a new run number) with its paths, e.g. --copy-env, so
+                # the recorded steps become empty
+                record = state.record_bootstrap(
+                    record["id"],
+                    expected=BOOTSTRAPPABLE,
+                    state=record["bootstrap_state"] if outcome.nothing_to_run else outcome.state,
+                    steps=outcome.steps,
+                    paths=outcome.paths,
+                    nested=outcome.nested,
+                )
         except fsafe.FsafeError as exc:
             raise WtctlError(
                 "refused",

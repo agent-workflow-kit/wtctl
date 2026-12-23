@@ -13,6 +13,7 @@ import os
 import stat
 from typing import Any
 
+from .. import bootdetect
 from ..context import Context, Result
 from ..errors import WtctlError
 from ..hardgit import MIN_GIT_VERSION, Git, build_env, parse_git_version, resolve_binary
@@ -194,6 +195,42 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
     return warnings
 
 
+def _check_bootstrap_detect(
+    cfg: Any,
+) -> tuple[list[dict[str, Any]], list[dict[str, str]]]:
+    """One entry per repo with ``bootstrap.detect: true`` (none for other repos, so a config
+    without it validates exactly as before). Offline: no lockfile is read, the table is shown."""
+    checks: list[dict[str, Any]] = []
+    warnings: list[dict[str, str]] = []
+    for repo_id in sorted(cfg.repos):
+        boot = cfg.repo(repo_id).bootstrap
+        if not boot.detect:
+            continue
+        key = f"repos.{repo_id}.bootstrap"
+        entry: dict[str, Any] = {"repo": repo_id}
+        if not boot.auto:
+            entry["mode"] = "auto_off"
+        elif boot.steps:
+            entry["mode"] = "explicit_steps"
+            entry["steps"] = [
+                {"argv": list(st.argv), "timeout": st.timeout, **({"sh": True} if st.sh else {})}
+                for st in boot.steps
+            ]
+            warnings.append(
+                {
+                    "code": "bootstrap_detect_ignored",
+                    "key": f"{key}.detect",
+                    "message": "bootstrap.steps is set: the explicit steps win and no lockfile "
+                    "is detected",
+                }
+            )
+        else:
+            entry["mode"] = "detect"
+            entry["lockfiles"] = bootdetect.table_rows()
+        checks.append(entry)
+    return checks, warnings
+
+
 def run(ctx: Context) -> Result:
     cfg = ctx.config  # config_invalid names the key and the file
     warnings: list[dict[str, str]] = []
@@ -232,11 +269,15 @@ def run(ctx: Context) -> Result:
 
     git = _check_git(ctx, cfg.git_bin)
     warnings += _check_setup(ctx, git["path"])
+    detect_checks, detect_warnings = _check_bootstrap_detect(cfg)
+    warnings += detect_warnings
 
     data: dict[str, Any] = {
         "checks": {"root": root, "search_roots": search, "git": git},
         "warnings": warnings,
     }
+    if detect_checks:  # additive member: absent unless a repo opted in
+        data["checks"]["bootstrap_detect"] = detect_checks
     probe_line = None
     if getattr(ctx.args, "probe", False):
         from ..validate_probe import run_probe  # live checks: only with --probe

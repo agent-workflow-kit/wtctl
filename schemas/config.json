@@ -727,6 +727,11 @@
                 "$ref": "#/$defs/bootstrap_step_config"
               },
               "default": []
+            },
+            "detect": {
+              "type": "boolean",
+              "default": false,
+              "description": "Opt in to bootstrap steps derived from known lockfiles at the root of the checked-out commit, used only when steps is empty (explicit steps win). Off by default: without it a repo with no steps has no bootstrap. --no-bootstrap and auto: false disable it. interface: Bootstrap detection."
             }
           },
           "additionalProperties": false,

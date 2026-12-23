@@ -35,7 +35,7 @@ def go(
         if steps is not None
         else ([NS(argv=[sys.executable, "-c", script], sh=False, timeout=60)] if script else [])
     )
-    st = NS(bootstrap=NS(steps=chosen, pass_env=[], env={}), copy_env=list(patterns))
+    st = NS(bootstrap=NS(steps=chosen, pass_env=[], env={}, detect=False), copy_env=list(patterns))
     rec = {
         "id": "wt-aaaaaaaa",
         "path": str(r.wt),

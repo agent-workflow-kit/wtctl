@@ -73,6 +73,93 @@
             "version",
             "minimum"
           ]
+        },
+        "bootstrap_detect": {
+          "type": "array",
+          "description": "Only when at least one repo has bootstrap.detect: true, sorted by repo id. Offline: no lockfile is read, so for mode detect the whole table is listed.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "repo": {
+                "type": "string"
+              },
+              "mode": {
+                "enum": [
+                  "detect",
+                  "explicit_steps",
+                  "auto_off"
+                ],
+                "description": "detect: no explicit steps, steps derive from lockfiles at create. explicit_steps: bootstrap.steps wins and detection never runs (also a bootstrap_detect_ignored warning). auto_off: bootstrap.auto is false, nothing runs on create."
+              },
+              "steps": {
+                "type": "array",
+                "description": "Only with explicit_steps: the configured steps.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "argv": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1
+                    },
+                    "timeout": {
+                      "type": "integer",
+                      "minimum": 1
+                    },
+                    "sh": {
+                      "type": "boolean",
+                      "description": "Only when true: argv is one command line run by sh (bootstrap.steps[].sh)."
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "argv",
+                    "timeout"
+                  ]
+                }
+              },
+              "lockfiles": {
+                "type": "array",
+                "description": "Only with detect: the allow-list in precedence order (first lockfile of a group present wins; groups run in this order).",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "group": {
+                      "enum": [
+                        "node",
+                        "python",
+                        "rust",
+                        "go"
+                      ]
+                    },
+                    "lockfile": {
+                      "type": "string"
+                    },
+                    "argv": {
+                      "type": "array",
+                      "items": {
+                        "type": "string"
+                      },
+                      "minItems": 1
+                    }
+                  },
+                  "additionalProperties": false,
+                  "required": [
+                    "group",
+                    "lockfile",
+                    "argv"
+                  ]
+                }
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "repo",
+              "mode"
+            ]
+          }
         }
       },
       "additionalProperties": false,
@@ -101,7 +188,8 @@
               "probe_deadline",
               "probe_unavailable",
               "setup_not_checked",
-              "setup_value_embedded"
+              "setup_value_embedded",
+              "bootstrap_detect_ignored"
             ],
             "description": "The probe_* codes only appear with --probe."
           },
