@@ -71,6 +71,7 @@ class Launcher:
         self.script.write_text(LAUNCH)
         self.procs: list[subprocess.Popen[bytes]] = []
         self.pids: list[int] = []  # recorded at launch
+        self.hook_pidfiles: list[Path] = []  # a hook writes its own pid here, see ``hook_pid``
 
     def start(self, tag: str, *argv: str, **env: str) -> subprocess.Popen[bytes]:
         home = str(self.w.home)
@@ -81,6 +82,9 @@ class Launcher:
             "XDG_STATE_HOME": f"{home}/.local/state",
             "XDG_DATA_HOME": f"{home}/.local/share",
             "XDG_CACHE_HOME": f"{home}/.cache",
+            "GIT_CONFIG_NOSYSTEM": "1",
+            "GIT_CONFIG_GLOBAL": f"{home}/.gitconfig",
+            "GIT_TERMINAL_PROMPT": "0",
             **env,
         }
         with (
@@ -124,6 +128,15 @@ def w(tmp_path: Path, private_home: Path) -> CW:
 def launcher(w: CW) -> Iterator[Launcher]:
     la = Launcher(w)
     yield la
+    for pf in la.hook_pidfiles:  # a hook pid recorded by the hook itself, still the same `sleep`
+        if pf.exists() and pf.read_text().strip().isdigit():
+            hp = int(pf.read_text())
+            try:
+                cmd = Path(f"/proc/{hp}/cmdline").read_bytes().split(b"\0")[0]
+            except OSError:
+                continue  # already gone
+            if Path(cmd.decode()).name == "sleep":
+                os.kill(hp, signal.SIGKILL)
     for p, pid in zip(la.procs, la.pids, strict=True):  # only PIDs started here, still running
         if p.poll() is None:
             assert p.pid == pid
@@ -151,6 +164,8 @@ def test_the_second_create_waits_for_the_clone_lease_then_succeeds(
     time.sleep(1.0)  # (not the ordering: B cannot finish while A holds the lease, asserted next)
     assert b.poll() is None
     assert w.count("ids") == 1  # B has allocated nothing: it is still waiting for the lease
+    held = w.rows("SELECT pid FROM leases WHERE name LIKE 'clone:%'")
+    assert [r["pid"] for r in held] == [a.pid]  # the lease B waits for is still A's
     release.touch()
     assert launcher.result("a", a)[0] == 0
     assert launcher.result("b", b)[0] == 0
@@ -199,6 +214,7 @@ def test_the_same_name_and_holder_twice_returns_the_record_reused(w: CW, capsys)
     # a third time, as a dry run: the same answer
     third = w.create(capsys, "--dry-run", "--name", "again", "--holder", "h1", "--no-bootstrap")
     assert third.code == 0 and third.json()["reused"] is True
+    assert w.count("ids") == ids + 1  # a dry run allocates no id (it uses a preview id)
 
 
 def test_the_same_name_with_another_holder_is_refused_path_exists(w: CW, capsys) -> None:  # noqa: ANN001
@@ -250,12 +266,30 @@ def test_a_caller_ended_by_sigterm_inside_create_does_not_block_the_next_call(
 def test_a_caller_ended_by_sigterm_during_a_hook_does_not_block_the_next_call(
     w: CW, launcher: Launcher
 ) -> None:
-    hook_mark = w.tmp / "hook-running"
-    w.top["hooks"] = {"pre-create": [{"cmd": f"touch {hook_mark}; sleep 30"}]}
+    hook_mark, hook_pid = w.tmp / "hook-running", w.tmp / "hook.pid"
+    launcher.hook_pidfiles.append(hook_pid)
+    w.top["hooks"] = {
+        "pre-create": [{"cmd": f"echo $$ > {hook_pid}; touch {hook_mark}; exec sleep 30"}]
+    }
     a = launcher.start("a", "create", "--repo", REPO, "--name", "first")
     launcher.wait_mark(hook_mark, a)  # the hook runs under A's per-clone lease
-    os.kill(launcher.pids[0], signal.SIGTERM)
-    assert a.wait(timeout=60) != 0
+    hpid = int(hook_pid.read_text())
+    os.kill(hpid, 0)  # alive
+    held = w.rows("SELECT pid FROM leases WHERE name LIKE 'clone:%'")
+    assert [r["pid"] for r in held] == [a.pid]
+    os.kill(launcher.pids[0], signal.SIGTERM)  # the PID recorded at launch
+    # run_step turns SIGTERM into SystemExit(128 + 15), so A unwinds and exits 143 (not by signal)
+    assert a.wait(timeout=60) == 128 + signal.SIGTERM
+    end = time.monotonic() + 30  # the hook's process group was killed with A
+    while True:
+        try:
+            os.kill(hpid, 0)
+        except ProcessLookupError:
+            break
+        assert time.monotonic() < end, "the hook outlived the caller"
+        time.sleep(0.05)
+    # A released its leases when it unwound: nothing is left to take over
+    assert w.rows("SELECT count(*) AS n FROM leases")[0]["n"] == 0
     del w.top["hooks"]
     b = launcher.start("b", "create", "--repo", REPO, "--name", "second", WTCTL_LEASE_WAIT="240s")
     assert launcher.result("b", b, timeout=120)[0] == 0
