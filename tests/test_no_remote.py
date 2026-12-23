@@ -357,10 +357,10 @@ def test_status_and_remove_apply_containment_to_a_worktree_without_a_remote(
     r = w.run(argv[0], rec["id"], *argv[1:], human=True)
     if argv[0] == "status" or "--dry-run" in argv:
         assert r.code == 0, (r.out, r.err)
-        assert r.json()["would_remove"] is False and r.json()["reason"] == "unpushed"
+        assert r.json()["would_remove"] is False and r.json()["reason"] == "unmerged"
     else:
         assert r.code == 20, (r.out, r.err)
-        assert r.json()["error"]["reason"] == "unpushed"
+        assert r.json()["error"]["reason"] == "unmerged"
     assert Path(rec["path"]).is_dir()
     assert w.g(["rev-parse", rec["branch"]], w.solo) == work
     assert w.rows("SELECT state FROM records WHERE id = ?", rec["id"])[0][0] == "active"

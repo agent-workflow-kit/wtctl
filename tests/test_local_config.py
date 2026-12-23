@@ -49,7 +49,7 @@ def test_local_mode_refuses_a_pushed_but_unmerged_worktree(
     assert world.g(["rev-list", "--count", f"main..{pushed}"]) != "0"  # not in the local base
     refused = world.cli(capsys, "remove", made.json()["record"]["id"], "--yes")
     assert refused.code == 20, (refused.out, refused.err)
-    assert refused.json()["error"]["reason"] == "unpushed"
+    assert refused.json()["error"]["reason"] == "unmerged"
     assert tree.is_dir()
 
 
