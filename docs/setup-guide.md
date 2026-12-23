@@ -235,6 +235,43 @@ merge into refs/heads/release (was 3f9c...)
 
 `--from-head` is the same as `--ref "$(git rev-parse HEAD)"`. Without `--base` it records the branch the checkout has checked out; on a detached `HEAD` it needs `--base` (exit 2 otherwise). `base_sha` is the tip of the base when create ran, not the start commit (`head_at_create`); with a remote and not in local mode it is the remote's (or the mirror's) tip and need not be an ancestor of the start commit. Uncommitted and untracked files of the checkout are not in the worktree and nothing is copied; create adds a line to `warnings` when there are any (changes inside a submodule are not reported). See [`create`](interface.md#create-from-head).
 
+## 9. Add a repo entry: `config suggest`
+
+`create --here` finds a repo through a configured clone, a recorded clone or the `origin` URL. A repo **with** a remote can therefore work with no entry at all; a repo **without** a remote has none of those and needs an entry (`local/<name>`, local mode, `remote: null`) before `create --here` works. `wtctl config suggest` prints that entry, commented, for the repository you stand in. It only prints: it writes no config and no state, enables no `setup`, bootstrap or other feature, and runs no project code. **Adding the entry to the config, and enabling anything in it, is your decision**; an agent should show the text to you instead of editing your config.
+
+A repo with no remote:
+
+```console
+$ cd /path/to/notes
+$ wtctl config suggest
+## wtctl config suggest: REVIEW BEFORE USE.
+## This text is a suggestion. wtctl wrote nothing and enabled nothing.
+## ...
+## The repo has no 'origin' remote, so the entry is a local-mode repo with none.
+# repos:
+#   local/notes:
+#     clone: "/path/to/notes"
+#     base: "main"
+#     local_mode: true
+#     remote: null
+```
+
+Read it, then put it in `~/.config/wtctl/config.yaml` (or a file in `config.d/`) without the leading `# ` of the lines that have it; lines that start with `## ` are notes. `base` is the branch the clone has checked out: change it if work is merged into another branch. `wtctl validate` then checks the file, and `wtctl create --here` works from the clone.
+
+A repo with a remote (`origin` is `https://example.com/team/app.git`):
+
+```console
+$ cd /path/to/app
+$ wtctl config suggest
+## ...
+# repos:
+#   example.com/team/app:
+#     clone: "/path/to/app"
+#     base: "main"
+```
+
+Here the entry is optional; it pins the clone path and the base. Local mode, `setup` and the rest stay opt-ins you add by hand. When the config already has an entry for the clone or the id, the command exits 0 with a one-line `## ` note and no fragment. On a detached `HEAD` the `base` line is left out with a note (a no-remote repo needs one before the entry is valid). See [`config suggest`](interface.md#config-suggest).
+
 ## Checklist
 
 1. Find the ports, names and paths that collide; list them.

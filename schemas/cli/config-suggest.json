@@ -1,0 +1,29 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "wtctl/cli/config-suggest.json",
+  "title": "wtctl config suggest --json",
+  "type": "object",
+  "properties": {
+    "repo": {
+      "$ref": "../defs.json#/$defs/repo_id",
+      "description": "The repo id the entry is for."
+    },
+    "exists": {
+      "type": "boolean",
+      "description": "true: the config already has an entry for this clone or id; nothing is suggested."
+    },
+    "fragment": {
+      "type": [
+        "string",
+        "null"
+      ],
+      "description": "The commented YAML text printed in human mode; null when exists is true."
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "repo",
+    "exists",
+    "fragment"
+  ]
+}

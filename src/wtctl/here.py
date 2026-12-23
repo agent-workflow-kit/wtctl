@@ -323,3 +323,25 @@ def same_clone(found: Found, clone_path: str) -> bool:
     """Whether clone resolution found the clone the caller stands in."""
     common = clone_common(clone_path)
     return common is not None and _same(found.common, common)
+
+
+Where = _Where
+
+
+def find_checkout(cwd: str) -> Where:
+    """The checkout ``cwd`` is in, by the reading of ``create --here`` (exit 10 when none)."""
+    return _find(cwd)
+
+
+def origin_urls(ctx: Context, common: str) -> list[bytes] | None:
+    """The values of ``remote.origin.url`` of the clone (a hardened ``git config`` read, no
+    includes); None when the read failed."""
+    git = open_git(ctx.config, ctx.gateway)
+    r = git.run(
+        ["config", "--no-includes", "-z", "--get-all", "remote.origin.url"],
+        git_dir=common,
+        timeout=60,
+    )
+    if r.timed_out or r.returncode not in (0, 1):
+        return None
+    return [v for v in r.stdout.split(b"\0") if v]
