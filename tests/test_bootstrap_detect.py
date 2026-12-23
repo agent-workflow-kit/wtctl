@@ -124,7 +124,11 @@ def push_files(w: CW, files: dict[str, str | None]) -> None:
 
 @pytest.mark.parametrize(("lockfile", "argv"), TABLE)
 def test_detect_on_runs_the_exact_argv(
-    w: CW, capsys, installer: Path, lockfile: str, argv: list[str]  # noqa: ANN001
+    w: CW,
+    capsys,
+    installer: Path,
+    lockfile: str,
+    argv: list[str],  # noqa: ANN001
 ) -> None:
     push_files(w, {lockfile: "{}"})
     w.repo_cfg["bootstrap"] = {"detect": True}
@@ -220,7 +224,10 @@ def test_a_failing_installer_is_bootstrap_failed(w: CW, capsys, installer: Path)
 
 
 def test_installer_environment_follows_the_usual_rules(
-    w: CW, capsys, installer: Path, monkeypatch: pytest.MonkeyPatch  # noqa: ANN001
+    w: CW,
+    capsys,
+    installer: Path,
+    monkeypatch: pytest.MonkeyPatch,  # noqa: ANN001
 ) -> None:
     monkeypatch.setenv("WT_TEST_TOKEN", "sekrit")
     w.top["hosts"] = {"example.test": {"token_env": "WT_TEST_TOKEN"}}
@@ -268,7 +275,8 @@ def test_dry_run_shows_the_steps_and_runs_nothing(w: CW, capsys, installer: Path
 
 
 def test_dry_run_warns_when_the_start_commit_is_not_in_the_clone(
-    w: CW, capsys  # noqa: ANN001
+    w: CW,
+    capsys,  # noqa: ANN001
 ) -> None:
     push_files(w, {"package-lock.json": "{}"})  # the clone has not fetched it
     w.repo_cfg["bootstrap"] = {"detect": True}
@@ -331,21 +339,19 @@ def test_validate_shows_the_table_for_a_repo_with_detect(capsys, tmp_path: Path)
 
 def test_validate_explicit_steps_win_with_a_warning(capsys, tmp_path: Path) -> None:  # noqa: ANN001
     steps = [{"argv": ["make", "deps"], "timeout": 9}]
-    data = _validate(
-        capsys, tmp_path, {"h/o/r": {"bootstrap": {"detect": True, "steps": steps}}}
-    )
+    data = _validate(capsys, tmp_path, {"h/o/r": {"bootstrap": {"detect": True, "steps": steps}}})
     (entry,) = data["checks"]["bootstrap_detect"]
     assert entry == {
-        "repo": "h/o/r", "mode": "explicit_steps", "steps": [{"argv": ["make", "deps"], "timeout": 9}]
-    }  # fmt: skip
+        "repo": "h/o/r",
+        "mode": "explicit_steps",
+        "steps": [{"argv": ["make", "deps"], "timeout": 9}],
+    }
     assert [w["code"] for w in data["warnings"]] == ["bootstrap_detect_ignored"]
     assert data["warnings"][0]["key"] == "repos.h/o/r.bootstrap.detect"
 
 
 def test_validate_auto_off(capsys, tmp_path: Path) -> None:  # noqa: ANN001
-    data = _validate(
-        capsys, tmp_path, {"h/o/r": {"bootstrap": {"detect": True, "auto": False}}}
-    )
+    data = _validate(capsys, tmp_path, {"h/o/r": {"bootstrap": {"detect": True, "auto": False}}})
     assert data["checks"]["bootstrap_detect"] == [{"repo": "h/o/r", "mode": "auto_off"}]
 
 

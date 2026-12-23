@@ -77,7 +77,8 @@ def detect(files: set[str]) -> list[Detected]:
         if e.group in seen or e.lockfile not in files:
             continue
         seen.add(e.group)
-        found.append(Detected(e.lockfile, BootstrapStep(argv=list(e.argv), timeout=DEFAULT_TIMEOUT)))
+        step = BootstrapStep(argv=list(e.argv), timeout=DEFAULT_TIMEOUT)
+        found.append(Detected(e.lockfile, step))
     return found
 
 

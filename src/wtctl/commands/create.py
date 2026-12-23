@@ -2092,9 +2092,10 @@ class Creator:
             return []
         files: set[str] | None = None
         if not cfg.steps:
-            if plan.start is not None and clone_has_commit(self.git, self.res.common_dir, plan.start):
+            start = plan.start
+            if start is not None and clone_has_commit(self.git, self.res.common_dir, start):
                 files = bootdetect.read_root_files(
-                    self.git, plan.start, git_dir=self.res.common_dir, cwd=self.res.clone_path
+                    self.git, start, git_dir=self.res.common_dir, cwd=self.res.clone_path
                 )
             if files is None:
                 self.warnings.append(
