@@ -98,6 +98,7 @@
             "held",
             "dirty",
             "unpushed",
+            "unmerged",
             null
           ],
           "description": "The refusal remove would give (first by precedence), or null."
@@ -184,7 +185,8 @@
                   "in_use",
                   "held",
                   "dirty",
-                  "unpushed"
+                  "unpushed",
+                  "unmerged"
                 ]
               }
             }

@@ -37,7 +37,7 @@ def remove(w: NR, rid: str, *argv: str, human: bool = False) -> Any:
     return w.run("remove", rid, "--yes", *argv, human=human)
 
 
-def refused(w: NR, r: Any, reason: str = "unpushed", code: int = 20) -> dict[str, Any]:
+def refused(w: NR, r: Any, reason: str = "unmerged", code: int = 20) -> dict[str, Any]:
     err = w.error(r, "refused", code)
     assert err["reason"] == reason, err
     return err
@@ -146,7 +146,7 @@ def test_unmerged_commits_refuse_and_nothing_is_removed_without_a_tty(w: NR) -> 
     r = w.run("remove", rec["id"])  # no --yes, no TTY, no human: the refusal comes first
     err = refused(w, r)
     assert details(err, "unpushed_head") == [{"sha": work, "detail": "not_reachable"}]
-    assert "not contained in the local base" in err["message"]
+    assert "not merged into" in err["message"]
     assert intact(w, rec) and has_branch(w, rec)
     w.no_network()
 
@@ -199,7 +199,7 @@ def test_status_of_a_worktree_without_a_remote(w: NR) -> None:
     assert data["checks"]["fetch"]["status"] == "skipped"  # which does not make it null
     work = w.commit("w1", wt_of(rec))
     data = status(w, rec["id"])
-    assert data["would_remove"] is False and data["reason"] == "unpushed"
+    assert data["would_remove"] is False and data["reason"] == "unmerged"
     assert data["checks"]["unpushed_head"]["details"] == [{"sha": work, "detail": "not_reachable"}]
     merge(w, rec)
     assert status(w, rec["id"])["would_remove"] is True
@@ -417,7 +417,7 @@ def test_status_reports_the_unavailable_base(w: NR) -> None:
     rec = w.made("--name", "one")
     set_base(w, rec["id"], "refs/heads/gone")
     data = status(w, rec["id"])
-    assert data["would_remove"] is False and data["reason"] == "unpushed"
+    assert data["would_remove"] is False and data["reason"] == "unmerged"
     assert data["checks"]["unpushed_head"]["details"][0]["detail"] == "base_unavailable"
 
 
@@ -954,7 +954,7 @@ def test_the_second_wait_checks_containment_again(w: NR) -> None:
             runtime=rt,
         )  # fmt: skip
     assert code == 20, (out.getvalue(), err.getvalue())
-    assert json.loads(out.getvalue())["error"]["reason"] == "unpushed"
+    assert json.loads(out.getvalue())["error"]["reason"] == "unmerged"
     assert intact(w, rec) and has_branch(w, rec)
 
 
