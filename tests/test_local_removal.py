@@ -153,6 +153,18 @@ def test_unmerged_commits_refuse_and_nothing_is_removed_without_a_tty(w: NR) -> 
     w.no_network()
 
 
+def test_a_forced_removal_of_unmerged_work_warns_not_merged_and_keeps_the_branch(w: NR) -> None:
+    rec = w.made("--name", "one")
+    w.commit("w1", wt_of(rec))
+    forced = remove(w, rec["id"], "--force", human=True)
+    assert forced.code == 0, (forced.out, forced.err)
+    assert forced.json()["branch_kept_reason"] == "unpushed"  # only the refusal reason is renamed
+    warnings = forced.json()["warnings"]
+    assert any("was kept: it is not merged into refs/heads/main" in x for x in warnings), warnings
+    assert not any("not contained" in x for x in warnings)
+    assert has_branch(w, rec)
+
+
 def test_squash_merge_refuses(w: NR) -> None:
     rec = w.made("--name", "one")
     w.commit("w1", wt_of(rec))
@@ -330,9 +342,11 @@ def test_a_deleted_base_refuses_and_a_forced_removal_keeps_the_branch(w: NR) -> 
     w.g(["branch", "-D", "stack"], w.solo)  # the parent was merged and its branch deleted
     err = refused(w, remove(w, rec["id"]))
     base_unavailable(err, "missing", "refs/heads/stack", head)  # no fallback to the configured one
-    # the cause is in the details, not the reason; the message is the generic one naming the base
-    assert err["message"].startswith(f"{rec['id']} has commits that are not merged into ")
-    assert "refs/heads/stack" in err["message"] and "squash or rebase merge" in err["message"]
+    # the reason stays `unmerged`; the message names the unavailable base, not a merge advice
+    assert err["message"].startswith(f"{rec['id']} has commits whose containment cannot be checked")
+    assert "the base refs/heads/stack is unavailable (missing)" in err["message"]
+    assert "squash or rebase merge" not in err["message"]
+    assert "not merged into" not in err["message"]
     assert intact(w, rec)
     forced = remove(w, rec["id"], "--force", human=True)
     assert forced.code == 0, (forced.out, forced.err)
@@ -366,7 +380,8 @@ def test_a_base_with_neither_a_record_nor_a_config_is_unset(w: NR) -> None:
     set_base(w, rec["id"], None)  # an `existing` branch records none
     err = refused(w, remove(w, rec["id"]))
     base_unavailable(err, "unset", None, head)
-    assert "not merged into the local base;" in err["message"]  # no base ref: the generic name
+    assert "the local base is unavailable (unset)" in err["message"]
+    assert "squash or rebase merge" not in err["message"]
     assert intact(w, rec)
     w.repo_cfg["base"] = "main"  # setting the base in the config is the way out
     assert remove(w, rec["id"]).code == 0
