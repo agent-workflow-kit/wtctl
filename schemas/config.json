@@ -651,6 +651,15 @@
           ],
           "default": null
         },
+        "worktree_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\{root\\}/[^\\n]*\\{(name|id)\\}",
+          "default": null,
+          "description": "null: inherit the global worktree_path. Same rules as the global key: must start with {root}/ and contain {name} or {id}."
+        },
         "auto_clone": {
           "type": [
             "boolean",

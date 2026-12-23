@@ -56,13 +56,13 @@ def create(capsys, cfg: str, repo: str, name: str):  # noqa: ANN001, ANN201
 
 
 def test_two_kinds_land_one_component_below_the_root(w: CW, capsys) -> None:  # noqa: ANN001
-    cfg = two_kinds(w, "{root}/{name}")
+    cfg = two_kinds(w, "{root}/{name}", "{root}/{name}")
     root = w.root.resolve() / "worktrees"
     a = create(capsys, cfg, REPO, "one")
     b = create(capsys, cfg, LOCAL, "two")
     assert a.code == 0 and b.code == 0, (a.out, b.out)
-    assert a.json["path"] == str(root / "one")
-    assert b.json["path"] == str(root / "two")
+    assert a.json()["record"]["path"] == str(root / "one")
+    assert b.json()["record"]["path"] == str(root / "two")
 
 
 def test_the_per_repo_template_beats_the_global_one(w: CW, capsys) -> None:  # noqa: ANN001
@@ -71,8 +71,8 @@ def test_the_per_repo_template_beats_the_global_one(w: CW, capsys) -> None:  # n
     root = w.root.resolve() / "worktrees"
     a = create(capsys, cfg, REPO, "one")
     b = create(capsys, cfg, LOCAL, "two")
-    assert a.json["path"] == str(root / "r-one")  # per repo
-    assert b.json["path"] == str(root / "g-two")  # no per-repo key: the global template
+    assert a.json()["record"]["path"] == str(root / "r-one")  # per repo
+    assert b.json()["record"]["path"] == str(root / "g-two")  # no per-repo key: the global template
 
 
 def test_without_the_key_the_default_layout_is_unchanged(w: CW, capsys) -> None:  # noqa: ANN001
@@ -80,14 +80,26 @@ def test_without_the_key_the_default_layout_is_unchanged(w: CW, capsys) -> None:
     root = w.root.resolve() / "worktrees"
     a = create(capsys, cfg, REPO, "one")
     b = create(capsys, cfg, LOCAL, "two")
-    assert a.json["path"] == str(root / "example.test" / "org" / "repo" / "one")
-    assert b.json["path"] == str(root / "local" / "app" / "two")
+    assert a.json()["record"]["path"] == str(root / "example.test" / "org" / "repo" / "one")
+    assert b.json()["record"]["path"] == str(root / "local" / "app" / "two")
+
+
+def test_the_record_id_keeps_equal_names_apart_at_one_component(w: CW, capsys) -> None:  # noqa: ANN001
+    cfg = two_kinds(w, "{root}/{id}", "{root}/{id}")
+    a = create(capsys, cfg, REPO, "same")
+    b = create(capsys, cfg, LOCAL, "same")
+    assert a.code == 0 and b.code == 0, (a.out, b.out)
+    root = w.root.resolve() / "worktrees"
+    for r in (a, b):
+        assert Path(r.json()["record"]["path"]).parent == root
+        assert Path(r.json()["record"]["path"]).name.startswith("wt-")
+    assert a.json()["record"]["path"] != b.json()["record"]["path"]
 
 
 def test_the_same_name_in_two_repos_collides_without_a_variable_that_tells_them_apart(
     w: CW, capsys  # noqa: ANN001
 ) -> None:
-    cfg = two_kinds(w, "{root}/{name}")
+    cfg = two_kinds(w, "{root}/{name}", "{root}/{name}")
     assert create(capsys, cfg, REPO, "same").code == 0
     r = create(capsys, cfg, LOCAL, "same")
     assert r.code != 0

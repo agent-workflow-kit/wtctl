@@ -64,10 +64,31 @@ Labels follow the design guide's multiset rules (section 9) and the grammar of a
 
 One visible base directory holds everything a session may need to work in: config key `root` (default `~/wtctl`).
 
-- **Worktrees** are created at `worktree_path` (default `{root}/{host}/{path}/{name}`), where the template variable `{root}` is the repo's worktree root (`repos.<id>.worktree_root`, else `worktree_root`, else `<root>/worktrees`), `{host}` is the repo id's host with `:` replaced by `_`, `{path}` its project path and `{name}` the record's name. `{id}` is also available. `worktree_path` must start with `{root}/` (config validation, exit 2). At create, the worktree root is resolved once with `realpath`, created if missing, checked against its recorded identity ([Create order](#create-order) step 10), and stored in the record as `base_dir`; the recorded path is that resolved root plus the rendered remainder. `{root}` is not the `root` config key: with the defaults it is `~/wtctl/worktrees`, so `worktree_path` never repeats `worktrees/`.
+- **Worktrees** are created at `worktree_path` (default `{root}/{host}/{path}/{name}`), where the template variable `{root}` is the repo's worktree root (`repos.<id>.worktree_root`, else `worktree_root`, else `<root>/worktrees`), `{host}` is the repo id's host with `:` replaced by `_`, `{path}` its project path and `{name}` the record's name. `{id}` is also available. `worktree_path` must start with `{root}/` (config validation, exit 2). At create, the worktree root is resolved once with `realpath`, created if missing, checked against its recorded identity ([Create order](#create-order) step 10), and stored in the record as `base_dir`; the recorded path is that resolved root plus the rendered remainder. `{root}` is not the `root` config key: with the defaults it is `~/wtctl/worktrees`, so `worktree_path` never repeats `worktrees/`. The template is chosen per repo: `repos.<id>.worktree_path`, else `worktree_path` (the file's, or `WTCTL_WORKTREE_PATH` over it), else the default; a repo-level template has the same validation as the global key (`repos.<id>.worktree_path`, exit 2) and the same path rules below. A changed template affects only worktrees created afterwards: an existing record keeps its recorded path. See [Layout and depth](#layout-and-depth).
 - **Throwaways** live at `<throwaway_root>/<id>/` (default `throwaway_root`: `<root>/throwaway`). The throwaway root and each throwaway directory have mode 0700 and are checked with `lstat` to be directories (not symlinks) owned by the invoking user; the resolved throwaway root is stored in each throwaway record as `base_dir`. A throwaway root inside any known clone or worktree path is refused (exit 2), so a clone that contains the default root (for example a clone located at the home directory) means the throwaway root must be configured outside it.
 - **Auto-clones** go to `{clone_root}/{host}/{path}` (default `clone_root`: `<root>/clones`).
 - **State** (`state.db`, `log.jsonl`, `audit.jsonl`) and the per-clone [mirrors](#mirror) (`mirrors/`) live in `${XDG_STATE_HOME:-~/.local/state}/wtctl/`, never under `root`.
+
+**Layout and depth.** The depth of a worktree is the number of path components between the worktree root (`{root}`) and the worktree directory, the directory itself included. A caller that only accepts worktrees at most N levels below one root can check the template instead of creating anything. `{host}`, `{path}`, `{name}` and `{id}` render as follows (the `{path}` of `local/app` is `app`; of `github.com/example/app` it is `example/app`, which holds a `/`):
+
+| Variable | `local/app` | `github.com/example/app` | Components added |
+|---|---|---|---|
+| `{host}` | `local` | `github.com` (`:` becomes `_`) | 1 |
+| `{path}` | `app` | `example/app` | 1 per `/`-separated segment of the repo id after the host (1 for `local/<name>`, 2 or more for a remote id) |
+| `{name}` | the worktree's name | the worktree's name | 1 |
+| `{id}` | the record id (`wt-` and 8 characters; not the repo id) | the record id | 1 |
+
+| `worktree_path` | `local/app` | `github.com/example/app` | Depth |
+|---|---|---|---|
+| `{root}/{host}/{path}/{name}` (default) | `<root>/local/app/<name>` | `<root>/github.com/example/app/<name>` | 3 and 4 |
+| `{root}/{name}` | `<root>/<name>` | `<root>/<name>` | 1 and 1 |
+| `{root}/{id}` | `<root>/wt-xxxxxxxx` | `<root>/wt-xxxxxxxx` | 1 and 1 |
+| `{root}/app-{name}` (per repo) | `<root>/app-<name>` | `<root>/app-<name>` | 1 and 1 |
+| `{root}/{path}-{name}` | `<root>/app-<name>` | `<root>/example/app-<name>` | 1 and 2 (the `/` in `{path}`) |
+
+A template reaches one level for both kinds of id only when it uses neither `{host}` nor `{path}` (a `{path}` of a remote id always adds its `/`), or when each repo sets its own `repos.<id>.worktree_path` with a literal prefix (for example `{root}/app-{name}` for one repo and `{root}/web-{name}` for another). The template is rendered with the final `{name}`, so the depth is known before create; the rendered path must lie strictly below the worktree root, so a template that uses `..` is refused (exit 2). A worktree root a repo sets with `repos.<id>.worktree_root` is its own `{root}`: the depth counts from there.
+
+*Collisions.* Two repos with the same `{name}` get the same directory when the template holds nothing that differs per repo: with `{root}/{name}`, a worktree `fix` of one repo and a worktree `fix` of another both want `<root>/fix`, and the second create exits non-zero because the path is taken (the [overlap checks](#path-rules) apply across repos). `{id}` is unique per record, so `{root}/{id}` never collides, but the directory no longer carries the name. `{host}` and `{path}` keep repos apart at the price of the levels in the table above. Per-repo literal prefixes keep repos apart only if the prefixes differ.
 
 **Path rules** (exit 2):
 
@@ -1109,7 +1130,7 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
 | `root` | `~/wtctl` | base of the default locations ([Locations](#locations)) |
 | `worktree_root` | null (`<root>/worktrees`) | [Locations](#locations) |
 | `throwaway_root` | null (`<root>/throwaway`) | [Locations](#locations) |
-| `worktree_path` | `{root}/{host}/{path}/{name}` | [Locations](#locations); must start with `{root}/` and contain `{name}` or `{id}` |
+| `worktree_path` | `{root}/{host}/{path}/{name}` | [Locations](#locations), [Layout and depth](#layout-and-depth); must start with `{root}/` and contain `{name}` or `{id}` |
 | `branch_template` | `wt/{name}` | [Create order](#create-order) step 7 |
 | `branch_prefix` | `""` | prepended to template-built branch names only |
 | `search_roots` | `[]` | [Clone resolution](#clone-resolution) discovery; empty = off |
@@ -1144,6 +1165,7 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
 | `repos.<id>.remote` | `origin` | the clone's remote whose URL is recorded; null: no remote ([No remote](#local-no-remote); needs `local_mode`, `clone`, `base` and a `local/` id) |
 | `repos.<id>.local_mode` | false | [Local mode](#local-mode): worktrees are removable when contained in the local base |
 | `repos.<id>.worktree_root` | null | per-repo `worktree_root` |
+| `repos.<id>.worktree_path` | null (inherit) | per-repo `worktree_path`: same validation as the global key; precedence per repo, then `WTCTL_WORKTREE_PATH`/file, then the default |
 | `repos.<id>.auto_clone` | null (inherit) | per-repo `auto_clone` |
 | `repos.<id>.base` | null | default base branch; null = the remote's default branch. In [local mode](#local-containment) also the removal base of records that have none |
 | `repos.<id>.branch_template` | null | per-repo `branch_template` |
