@@ -146,7 +146,9 @@ def test_unmerged_commits_refuse_and_nothing_is_removed_without_a_tty(w: NR) -> 
     r = w.run("remove", rec["id"])  # no --yes, no TTY, no human: the refusal comes first
     err = refused(w, r)
     assert details(err, "unpushed_head") == [{"sha": work, "detail": "not_reachable"}]
-    assert "not merged into" in err["message"]
+    assert "not merged into refs/heads/main" in err["message"]
+    assert "squash or rebase merge" in err["message"] and "does not count" in err["message"]
+    assert "not pushed" not in err["message"]
     assert intact(w, rec) and has_branch(w, rec)
     w.no_network()
 
