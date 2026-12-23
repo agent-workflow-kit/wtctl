@@ -17,6 +17,16 @@ from . import status
 
 
 def run(ctx: Context) -> Result:
+    """Run the removal; a completed removal's object names its outcome class (Hook contract).
+    Errors get theirs in ``cli`` (also those raised before this handler runs). A ``--dry-run``
+    object has none."""
+    result = _run(ctx)
+    if not ctx.dry_run and isinstance(result.data, dict):
+        result.data["outcome"] = "removed"
+    return result
+
+
+def _run(ctx: Context) -> Result:
     wait = wait_idle_arg(ctx.args.wait_idle)  # --dry-run accepts and ignores it
     if ctx.dry_run:
         data = {**status.collect(ctx), "dry_run": True}

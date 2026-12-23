@@ -339,7 +339,7 @@ def test_handler_wtctl_error_maps_to_exit_and_object(
     r = run_cli(capsys, "--json", "status", SID)
     assert r.code == 20
     validate("wtctl/cli/error.json", r.json())
-    assert r.err.strip() == "wtctl: error: tree is dirty (dirty)"
+    assert r.err.strip() == "wtctl: refused: tree is dirty (dirty)"
     h = run_cli(capsys, "status", SID)
     assert (h.code, h.out) == (20, "")
 
@@ -445,8 +445,8 @@ def test_usage_block_keeps_its_line_breaks(capsys: pytest.CaptureFixture[str]) -
     r = run_cli(capsys, "show")
     assert r.code == 2
     assert "\\x0a" not in r.err
-    assert r.err.splitlines()[0].startswith("usage: ")
-    assert len(r.err.splitlines()) >= 2
+    assert r.err.splitlines()[0].startswith("wtctl: usage: ")  # the error line comes first
+    assert any(line.startswith("usage: ") for line in r.err.splitlines()[1:])
 
 
 def test_verbose_traceback_keeps_its_line_breaks(

@@ -131,6 +131,17 @@
       ],
       "description": "Live: creating, active, unlinked, missing, clone_missing, partial. Tombstones: gone, removed, forgotten."
     },
+    "remove_outcome": {
+      "enum": [
+        "removed",
+        "refused_unmerged",
+        "refused_in_use",
+        "refused_other",
+        "busy",
+        "error"
+      ],
+      "description": "The outcome class of a remove call for a non-interactive caller (docs/interface.md, Hook contract): removed (exit 0); refused_unmerged (exit 20, reason unmerged or unpushed); refused_in_use (exit 20, reason in_use, held, locked, dirty or teardown); refused_other (any other exit-20 reason); busy (exit 12, code busy); error (everything else)."
+    },
     "refusal_reason": {
       "enum": [
         "dirty",

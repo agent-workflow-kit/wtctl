@@ -183,7 +183,7 @@ Before `pre-remove` runs, wtctl checks that the worktree still matches its reser
 
 ```text
 $ wtctl remove <path> --yes
-wtctl: error: wt-rllz25ma: the teardown was refused (env_mismatch: env file .env.local: PORT does not have the reserved value); fix the cause, or a human can pass --skip-teardown (teardown)
+wtctl: refused: wt-rllz25ma: the teardown was refused (env_mismatch: env file .env.local: PORT does not have the reserved value); fix the cause, or a human can pass --skip-teardown (teardown)
 $ echo $?
 20
 ```

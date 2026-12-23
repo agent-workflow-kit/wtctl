@@ -21,6 +21,10 @@
           "$ref": "../defs.json#/$defs/checks",
           "description": "exit 20 from remove: the check results that ran."
         },
+        "outcome": {
+          "$ref": "../defs.json#/$defs/remove_outcome",
+          "description": "remove only (additive): the outcome class of the failure, one of refused_unmerged, refused_in_use, refused_other, busy, error (never removed). Absent means error. See docs/interface.md, Hook contract."
+        },
         "holder_path": {
           "$ref": "../defs.json#/$defs/abs_path",
           "description": "branch_in_use: the worktree that has the branch checked out."
