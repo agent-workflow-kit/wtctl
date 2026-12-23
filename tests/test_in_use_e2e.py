@@ -8,17 +8,17 @@ Every process is recorded at launch and only that exact process is ended on tear
 
 from __future__ import annotations
 
+import json
 import shutil
 import subprocess
 import sys
-import threading
 import time
 from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
 
-from tests.test_local_e2e import E2E
+from tests.test_local_e2e import E2E, HOOK
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc scanner")
 
@@ -35,7 +35,9 @@ class Holder:
     def __init__(self, w: E2E, cwd: Path, marker: Path, name: str = "holder") -> None:
         sh = shutil.which("sh")
         assert sh
-        exe = marker.parent / name
+        bindir = marker.parent / f"{marker.name}-bin"  # one directory per holder: names never clash
+        bindir.mkdir()
+        exe = bindir / name  # the basename is what /proc/<pid>/comm shows (first 15 bytes)
         exe.symlink_to(Path(sh).resolve())
         self.proc = subprocess.Popen(
             [str(exe), "-c", SCRIPT, "sh", str(marker)], cwd=cwd, env=w.env,
@@ -65,6 +67,16 @@ def holders() -> Iterator[list[Holder]]:
             h.proc.wait(timeout=10)
 
 
+def start_remove(w: E2E, *argv: str) -> subprocess.Popen[str]:
+    """``wtctl remove ...`` as a hook runs it (argv and env as in ``E2E.wtctl``); not waited for."""
+    w.write_config()
+    return subprocess.Popen(
+        [sys.executable, "-m", "wtctl", "--config", str(w.cfg), "--json", *HOOK, "remove", *argv],
+        env=w.env, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+        text=True, start_new_session=True,
+    )  # fmt: skip
+
+
 def hold(w: E2E, holders: list[Holder], cwd: Path, name: str = "holder") -> Holder:
     h = Holder(w, cwd, w.tmp / f"up-{len(holders)}", name)
     holders.append(h)
@@ -80,8 +92,11 @@ def test_without_wait_idle_remove_refuses_in_use_and_names_the_process(
     err = w.refused(20, "remove", rec["id"], "--yes")
     assert err["reason"] == "in_use" and wt.is_dir()
     assert h.proc.pid in [p["pid"] for p in err["processes"]]
-    # --force is human-only and in_use is never overridable
+    # a hook is not a human: --force is refused up front (exit 2), which says nothing about in_use
     w.refused(2, "remove", rec["id"], "--yes", "--force")
+    # with a human actor --force is accepted, and in_use is still refused: nothing overrides it
+    human = w.refused(20, "remove", rec["id"], "--yes", "--force", actor=("--actor", "human:t"))
+    assert human["reason"] == "in_use" and wt.is_dir()
     assert h.proc.poll() is None  # wtctl never signals it
 
 
@@ -91,13 +106,32 @@ def test_wait_idle_clears_when_the_process_exits_within_the_wait(
     rec = w.made("--name", "clears")
     wt = Path(rec["path"])
     h = hold(w, holders, wt)
-    timer = threading.Timer(1.5, h.release)
-    timer.start()
+    first = start_remove(w, rec["id"], "--yes", "--wait-idle", "120s")
     try:
-        out = w.ok("remove", rec["id"], "--yes", "--wait-idle", "120s")
+        # The wait holds the record lease for its whole duration, so a second call on the record
+        # exiting 12 `busy` proves the first is past start-up and inside its wait. That call
+        # changes nothing: it only fails to take the lease.
+        deadline = time.monotonic() + 60
+        while True:
+            code, _ = w.wtctl("remove", rec["id"], "--yes", "--lease-wait", "1s")
+            if code == 12:
+                break
+            assert first.poll() is None, f"first remove ended early (probe exit {code})"
+            assert time.monotonic() < deadline, f"first remove never held the lease ({code})"
+        time.sleep(1.5)  # the wait spans several scans while the process is still there
+        assert h.proc.poll() is None and first.poll() is None, "wait not exercised"
+        h.release()
+        out, err = first.communicate(timeout=120)
+        assert first.returncode == 0, (out, err)
+        assert json.loads(out)["record"]["state"] == "removed" and not wt.exists()
     finally:
-        timer.cancel()
-    assert out["record"]["state"] == "removed" and not wt.exists()
+        if first.poll() is None:  # only the process this test started
+            first.terminate()
+            try:
+                first.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                first.kill()
+                first.wait(timeout=10)
 
 
 def test_wait_idle_is_bounded_and_still_refuses_after_it_elapses(
@@ -120,13 +154,20 @@ def test_process_text_is_untrusted_and_output_stays_parseable(
 ) -> None:
     rec = w.made("--name", "odd")
     wt = Path(rec["path"])
-    # a command name with an escape sequence and a newline; a cwd path is the worktree's own
-    h = hold(w, holders, wt, name="a\x1b[31mred\nb")
+    # a cwd whose name has an escape sequence and a newline, inside the worktree
+    sub = wt / "d\x1b[31m\nx"
+    sub.mkdir()
+    # comm is the symlink's basename cut to 15 bytes, and the scanner strips one trailing newline,
+    # so the name must not end in one: the newline sits in the middle
+    name = "a\x1b[31mred\nb"
+    assert len(name.encode()) <= 15 and not name.endswith("\n")
+    h = hold(w, holders, sub, name=name)
     err = w.refused(20, "remove", rec["id"], "--yes")  # parses as JSON and matches the schema
     mine = [p for p in err["processes"] if p["pid"] == h.proc.pid]
     assert len(mine) == 1
     # both texts arrive escaped: no raw control byte reaches a terminal or a model
     assert mine[0]["command"] == "a\\x1b[31mred\\x0ab"
+    assert mine[0]["path"] == str(sub.resolve()).replace("\x1b", "\\x1b").replace("\n", "\\x0a")
     for field in ("command", "path"):
         assert all(c.isprintable() for c in mine[0][field])
     assert "\x1b" not in w.last_stderr  # the human message is not an escape-injection channel
