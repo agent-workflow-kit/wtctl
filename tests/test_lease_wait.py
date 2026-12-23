@@ -189,6 +189,13 @@ def test_the_largest_accepted_value_is_52w(w: E2E) -> None:
     w.ok("list", "--lease-wait", "52w")
 
 
+def test_an_over_cap_env_value_is_config_invalid_even_with_the_flag(w: E2E) -> None:
+    w.env["WTCTL_LEASE_WAIT"] = "53w"
+    err = w.refused(2, "reconcile", "--lease-wait", "1s")
+    assert err["code"] == "config_invalid"
+    assert "WTCTL_LEASE_WAIT" in err["message"] and "52w" in err["message"]
+
+
 # -- the declaration rule keeps using the configured lease_wait ---------------------------------
 
 

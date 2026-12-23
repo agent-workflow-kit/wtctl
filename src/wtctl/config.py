@@ -69,7 +69,7 @@ def _lease_wait_capped(value: str) -> str:
     except ValueError:  # more digits than Python's int limit: valid grammar, absurdly large
         seconds = MAX_LEASE_WAIT_S + 1
     if seconds > MAX_LEASE_WAIT_S:
-        raise ValueError("is more than 52w")
+        raise ValueError("must be at most 52w")
     return value
 
 
