@@ -150,6 +150,7 @@ repos: {}
 #       copy_env: [.env.local]
 #       bootstrap:
 #         auto: true
+#         detect: false          # true: no steps -> derive them from lockfiles (docs/interface.md, Bootstrap detection)
 #         env: {}
 #         pass_env: []           # token_env variables steps may see (stripped by default)
 #         steps:
