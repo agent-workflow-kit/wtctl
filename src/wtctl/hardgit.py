@@ -542,6 +542,7 @@ class Git:
         overrides: Sequence[tuple[str, str]] = (),
         index_file: str | None = None,
         allow_shallow: bool = False,
+        optional_locks: bool = True,
     ) -> GitCommand:
         if not args or not re.fullmatch(r"[a-z][a-z-]*", args[0]) or args[0] not in SUBCOMMANDS:
             raise ValueError(f"not a git subcommand wtctl runs: {args[:1]!r}")
@@ -587,6 +588,8 @@ class Git:
             index_file=index_file,
             allow_shallow=allow_shallow,
         )
+        if not optional_locks:
+            env["GIT_OPTIONAL_LOCKS"] = "0"  # opt-in: this command never writes the index it reads
         return GitCommand(argv, env, cwd)
 
     def build(
@@ -605,6 +608,7 @@ class Git:
         overrides: Sequence[tuple[str, str]] = (),
         index_file: str | None = None,
         allow_shallow: bool = False,
+        optional_locks: bool = True,
     ) -> GitCommand:
         """Build the argv, environment and cwd of one command (``run`` runs the result).
 
@@ -618,6 +622,9 @@ class Git:
         one wtctl itself owns (the mirror, a fresh throwaway, or a new clone directory), never a
         repository an agent may have written. Its config could name a proxy or other settings
         that would receive the token.
+
+        ``optional_locks=False`` sets ``GIT_OPTIONAL_LOCKS=0`` (opt-in, for a read that must not
+        refresh and write the index it reads); by default git keeps its own behavior.
         """
         if scheme is not None and not tool_owned:
             raise ValueError("a network git command needs tool_owned=True (mirror or fresh dir)")
@@ -660,6 +667,7 @@ class Git:
             overrides=overrides,
             index_file=None if index_file is None else _check_path(index_file, "index file"),
             allow_shallow=allow_shallow,
+            optional_locks=optional_locks,
         )
 
     def run(

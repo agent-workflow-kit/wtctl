@@ -223,6 +223,18 @@ released the reserved values of wt-rllz25ma (DB_NAME, PORT)
 
 It takes the full record id, not a prefix or path. A live record exits 20 (`record_live`: remove or forget it first). A well-formed full id (`wt-` plus 8 characters of `a-z2-7`) with no reservation, such as one already released, exits 10; a prefix, a path or a malformed id exits 2. `--json` prints `{"id", "released", "dry_run"}`.
 
+## 8. Start at the main checkout's HEAD and name the merge target
+
+To work on top of the local commits of the checkout you stand in, and to record the branch the work will be merged into (the base `remove` checks against):
+
+```console
+$ cd ~/src/app
+$ wtctl create --here --from-head --base release --json | jq -r '.record | "merge into \(.base) (was \(.base_sha))"'
+merge into refs/heads/release (was 3f9c...)
+```
+
+`--from-head` is the same as `--ref "$(git rev-parse HEAD)"`. Without `--base` it records the branch the checkout has checked out; on a detached `HEAD` it needs `--base` (exit 2 otherwise). `base_sha` is the tip of the base when create ran, not the start commit (`head_at_create`); with a remote and not in local mode it is the remote's (or the mirror's) tip and need not be an ancestor of the start commit. Uncommitted and untracked files of the checkout are not in the worktree and nothing is copied; create adds a line to `warnings` when there are any (changes inside a submodule are not reported). See [`create`](interface.md#create-from-head).
+
 ## Checklist
 
 1. Find the ports, names and paths that collide; list them.
