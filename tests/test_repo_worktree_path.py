@@ -103,7 +103,9 @@ def test_the_same_name_in_two_repos_collides_without_a_variable_that_tells_them_
     cfg = two_kinds(w, "{root}/{name}", "{root}/{name}")
     assert create(capsys, cfg, REPO, "same").code == 0
     r = create(capsys, cfg, LOCAL, "same")
-    assert r.code != 0
+    assert r.code == 20, r.out
+    err = r.json()["error"]
+    assert err["reason"] == "path_exists", err
     assert len(w.records()) == 1
 
 
@@ -168,3 +170,14 @@ def test_the_env_override_applies_to_repos_without_the_key(
     )
     assert c.repo("h.com/o/r").worktree_path == "{root}/{name}"
     assert c.repo("h.com/o/s").worktree_path == "{root}/env/{name}"
+
+
+def test_a_per_repo_worktree_root_is_the_root_of_a_per_repo_template(w: CW, capsys) -> None:  # noqa: ANN001
+    own = w.tmp / "own-root"
+    own.mkdir()
+    remote_cfg = {**w.repo_cfg, "worktree_root": str(own), "worktree_path": "{root}/sub-{name}"}
+    path = w.tmp / "config3.yaml"
+    path.write_text(json.dumps({**w.top, "repos": {REPO: remote_cfg}}))
+    r = create(capsys, str(path), REPO, "one")
+    assert r.code == 0, r.out
+    assert r.json()["record"]["path"] == str(own.resolve() / "sub-one")
