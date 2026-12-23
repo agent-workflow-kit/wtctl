@@ -122,7 +122,7 @@ def unadvertised_sha(w: LiveWorld, skip: int = 5) -> str:
 
 def full_history_strict(w: LiveWorld) -> str:
     """Full history (``--depth 0``) with ``fetch.fsckObjects=true``: legitimate old history must
-    not be refused by git's fsck."""
+    not be refused by git's fsck (strict severities: see docs/live-testing.md, Strict fsck)."""
     tip = w.tip("HEAD")
     with throwaway(w, tip, depth=0) as rec:
         assert head_of(rec) == tip

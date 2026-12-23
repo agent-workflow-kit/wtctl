@@ -270,7 +270,7 @@ Without blocked protocols, a lookup of a missing commit in the promisor mirror t
 Pitfalls (spike H):
 
 - **Non-thin only.** A thin pack cannot be indexed in an empty repository ("pack has N unresolved deltas"), and `index-pack --fix-thin` in the clone lazy-fetches the new objects from a planted promisor even when nothing was tampered with. Never run `--fix-thin` in the clone. The non-thin overhead is bounded by the range's own objects (12.7 KB against 5.9 KB thin in the spike).
-- **`--fsck-objects`, not `--strict`.** `--strict` also checks connectivity, which a range pack (it omits the objects the clone has) cannot satisfy. Outside any repository, git 2.34.1 segfaults (exit 139) in `index-pack` with either option on some packs, hence the throwaway repository (D65).
+- **`--fsck-objects`, not `--strict`.** Both use git's strict message severities (`index-pack` starts from them), so a tree with a zero-padded file mode (`zeroPaddedFilemode`) is refused by either, although plain `git fsck` only warns; see interface.md, Strict fsck refusals (#178). `--strict` also checks connectivity, which a range pack (it omits the objects the clone has) cannot satisfy. Outside any repository, git 2.34.1 segfaults (exit 139) in `index-pack` with either option on some packs, hence the throwaway repository (D65).
 - **Ceiling directories.** Every command wtctl runs outside a repository (`init`, `clone`) sets `GIT_CEILING_DIRECTORIES` to the parent of its private cwd, so git never discovers an ancestor repository (SAFE2-4).
 - For SHA-256 repositories `index-pack` would need `--object-format`; they are unsupported in v1 (D48).
 

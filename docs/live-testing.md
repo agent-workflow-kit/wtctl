@@ -57,7 +57,11 @@ in that temporary directory and are removed with it.
 
 - **Public repository** (`..._PUBLIC_REPO`): small and long-lived: under 200 MB, under about 5000
   commits, at least 8 commits and years of history (the strict-fsck test wants real old history,
-  and the unadvertised-sha test needs a commit six back from the tip that no branch or tag
+  and its full history must pass `git fsck --strict`: plain `git fsck` only warns about some old
+  objects (a zero-padded file mode, `zeroPaddedFilemode`, is the known one) but every wtctl
+  throwaway transfer treats them as errors and refuses the repository, see
+  [Strict fsck](#strict-fsck); run `git clone --mirror <url> x.git && git -C x.git fsck --strict`
+  once before you choose it; and the unadvertised-sha test needs a commit six back from the tip that no branch or tag
   points at; only branches and tags are listed (`ls-remote --heads --tags`), so a commit that only
   a pull-request head points to still counts as unadvertised, and the repository should have
   fewer than about 5000 refs). The mirror test (a full clone) and the strict-fsck test (a full-history fetch)
@@ -133,7 +137,7 @@ D33, D46).
 |---|---|---|
 | `test_fetch_the_tip_by_sha` (anonymous) | public | A6: anonymous fetch of a full sha at depth 1 and 50 on each forge |
 | `test_fetch_an_unadvertised_sha` | public | A6: a commit no advertised ref points at, fetched by sha (`allowAnySHA1InWant` per forge), depth 1 and 50; skipped (reason recorded) when every candidate is advertised |
-| `test_strict_fsck_accepts_legitimate_old_history` | public | `fetch.fsckObjects=true` accepts real full history (`--strict` refusals of legitimate old objects) |
+| `test_strict_fsck_accepts_legitimate_old_history` | public | `fetch.fsckObjects=true` accepts real full history; it fails for a project whose history holds an object that `git fsck --strict` rejects (see [Strict fsck](#strict-fsck)) |
 | `test_port_443_in_the_url_matches_the_bare_host` | public | a `:443` URL is fetched anonymously by real git (the token half is in the private tests) |
 | `test_a_redirecting_url_is_not_followed_blindly` | public | a URL the forge redirects is fetched or refused with exit 12, never hung on (outcome recorded) |
 | `test_ssh_never_prompts` | public, `ssh` | real ssh `BatchMode`: no hang, `auth_required` for no key or a locked key |
@@ -176,3 +180,27 @@ token_command (gh / glab): ...
 push depth 50 / depth 1:  github ...  gitlab ...
 lfs smudge / pointer / planted keys: ...
 ```
+
+## Strict fsck
+
+A throwaway fetch (`fetch.fsckObjects=true`), a range pack (`index-pack --fsck-objects`) and a
+local transfer into a throwaway (`index-pack --strict`) check what they receive; mirror fetches and
+clones run no fsck. All three use git's strict severities, which turn the message ids that plain `git fsck`
+reports as warnings into errors. Measured with git 2.56 (a tree with `0100644` as a file mode:
+`git fsck` warns, `git fsck --strict`, `fetch --fsck-objects` and both `index-pack` forms exit
+non-zero with `error: object <sha>: zeroPaddedFilemode: contains zero-padded file modes`).
+
+The message ids that are warnings in plain `git fsck` and errors in a transfer, from `git help
+fsck` (git 2.56; older git knows a subset): `zeroPaddedFilemode`, `emptyName`, `fullPathname`,
+`hasDot`, `hasDotdot`, `hasDotgit`, `largePathname`, `nulInCommit` and `nullSha1`. Run on real
+objects: `zeroPaddedFilemode`, `hasDot`, `hasDotdot` and `hasDotgit`. The rest are taken from the
+git manual. Ids that `git help fsck` marks INFO (for example `badTagName`) stay informational.
+
+Such a repository, old history with zero-padded modes in particular, cannot be fetched into or
+transferred to a throwaway by wtctl, and a live run against it fails. The error says which id fired
+(`details.fsck_id`, also in the message) and a remedy (`details.hint`); `code`, the exit code (12)
+and `details.cause` are the same as for any other failure of that step. Relaxing a message id
+(`fetch.fsck.<msg-id>=warn` and `receive.fsck.<msg-id>`) would accept such history at the cost of
+accepting objects strict fsck calls malformed; wtctl does not do this and has no setting for it, and
+decided in #178: kept strict, fail closed; revisit if real repositories are refused (file a new
+issue with the repository class and the message id).
