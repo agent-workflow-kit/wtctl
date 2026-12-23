@@ -64,7 +64,7 @@ Labels follow the design guide's multiset rules (section 9) and the grammar of a
 
 One visible base directory holds everything a session may need to work in: config key `root` (default `~/wtctl`).
 
-- **Worktrees** are created at `worktree_path` (default `{root}/{host}/{path}/{name}`), where the template variable `{root}` is the repo's worktree root (`repos.<id>.worktree_root`, else `worktree_root`, else `<root>/worktrees`), `{host}` is the repo id's host with `:` replaced by `_`, `{path}` its project path and `{name}` the record's name. `{id}` is also available. `worktree_path` must start with `{root}/` (config validation, exit 2). At create, the worktree root is resolved once with `realpath`, created if missing, checked against its recorded identity ([Create order](#create-order) step 10), and stored in the record as `base_dir`; the recorded path is that resolved root plus the rendered remainder. `{root}` is not the `root` config key: with the defaults it is `~/wtctl/worktrees`, so `worktree_path` never repeats `worktrees/`.
+- **Worktrees** are created at `worktree_path` (default `{root}/{host}/{path}/{name}`), where the template variable `{root}` is the repo's worktree root (`repos.<id>.worktree_root`, else `worktree_root`, else `<root>/worktrees`), `{host}` is the repo id's host with `:` replaced by `_`, `{path}` its project path and `{name}` the record's name. `{id}` (the record id) is also available. `worktree_path` must start with `{root}/` (config validation, exit 2). At create, the worktree root is resolved once with `realpath`, created if missing, checked against its recorded identity ([Create order](#create-order) step 10), and stored in the record as `base_dir`; the recorded path is that resolved root plus the rendered remainder. `{root}` is not the `root` config key: with the defaults it is `~/wtctl/worktrees`, so `worktree_path` never repeats `worktrees/`. The template is chosen per repo: `repos.<id>.worktree_path`, else `worktree_path` (the file's, or `WTCTL_WORKTREE_PATH` over it), else the default; a repo-level template has the same validation as the global key (`repos.<id>.worktree_path`, exit 2) and the same path rules below. A changed template affects only worktrees created afterwards: an existing record keeps its recorded path. See [Layout and depth](#layout-and-depth).
 - **Throwaways** live at `<throwaway_root>/<id>/` (default `throwaway_root`: `<root>/throwaway`). The throwaway root and each throwaway directory have mode 0700 and are checked with `lstat` to be directories (not symlinks) owned by the invoking user; the resolved throwaway root is stored in each throwaway record as `base_dir`. A throwaway root inside any known clone or worktree path is refused (exit 2), so a clone that contains the default root (for example a clone located at the home directory) means the throwaway root must be configured outside it.
 - **Auto-clones** go to `{clone_root}/{host}/{path}` (default `clone_root`: `<root>/clones`).
 - **State** (`state.db`, `log.jsonl`, `audit.jsonl`) and the per-clone [mirrors](#mirror) (`mirrors/`) live in `${XDG_STATE_HOME:-~/.local/state}/wtctl/`, never under `root`.
@@ -76,6 +76,31 @@ One visible base directory holds everything a session may need to work in: confi
 - A throwaway root must not be, or lie inside, the path of a live record (a throwaway or a worktree), a known clone or a worktree of the resolved clone. `create --throwaway` checks the record part again inside the record-insert transaction ([Throwaway create order](#throwaway-create-order) step 6), where it also refuses a live record that lies inside the new throwaway's own path; so a throwaway never lies inside another throwaway or a recorded worktree (a record with the identical stored path is the `path_exists` refusal, exit 20; any other record resolving to the same path is refused as an overlap, exit 2), and a worktree create or adopt racing it cannot leave two live records with overlapping paths.
 - A worktree path must not lie inside any worktree (main or linked) of any clone wtctl knows (configured, recorded, cached discovery hits, and the clone being used), inside wtctl's state dir or throwaway root, and must not contain an existing worktree.
 - Paths containing a newline are refused ([Hardened git](#hardened-git)).
+
+#### Layout and depth
+
+The depth of a worktree is the number of path components between the worktree root (`{root}`) and the worktree directory, the directory itself included. A caller that only accepts worktrees at most N levels below one root can check the template instead of creating anything. `{host}`, `{path}`, `{name}` and `{id}` render as follows (the `{path}` of `local/app` is `app`; of `github.com/example/app` it is `example/app`, which holds a `/`):
+
+| Variable | `local/app` | `github.com/example/app` | Components added |
+|---|---|---|---|
+| `{host}` | `local` | `github.com` (`:` becomes `_`) | 1 |
+| `{path}` | `app` | `example/app` | 1 per `/`-separated segment of the repo id after the host (1 for `local/<name>`, 2 or more for a remote id) |
+| `{name}` | the worktree's name | the worktree's name | 1 |
+| `{id}` | the record id (`wt-` and 8 characters; not the repo id) | the record id | 1 |
+
+| `worktree_path` | `local/app` | `github.com/example/app` | Depth |
+|---|---|---|---|
+| `{root}/{host}/{path}/{name}` (default) | `<root>/local/app/<name>` | `<root>/github.com/example/app/<name>` | 3 and 4 |
+| `{root}/{name}` | `<root>/<name>` | `<root>/<name>` | 1 and 1 |
+| `{root}/{id}` | `<root>/wt-xxxxxxxx` | `<root>/wt-xxxxxxxx` | 1 and 1 |
+| `{root}/app-{name}` (per repo) | `<root>/app-<name>` | `<root>/app-<name>` | 1 and 1 |
+| `{root}/{path}-{name}` | `<root>/app-<name>` | `<root>/example/app-<name>` | 1 and 2 (the `/` in `{path}`) |
+
+A template reaches one level for both kinds of id only when it uses neither `{host}` nor `{path}` (a `{path}` of a remote id always adds its `/`), or when each repo sets its own `repos.<id>.worktree_path` with a literal prefix (for example `{root}/app-{name}` for one repo and `{root}/web-{name}` for another). The template is rendered with the final `{name}`, so the depth is known before create. The record id, however, is generated at create: with `{id}` in the template the directory name cannot be predicted beforehand, only its depth; the rendered path must lie strictly below the worktree root, so a template that uses `..` is refused (exit 2). A worktree root a repo sets with `repos.<id>.worktree_root` is its own `{root}`: the depth counts from there.
+
+*Characters.* A trailing space in the template is kept literally, and a trailing `/` is normalized away (`{root}/{name}/` and `{root}/{name}` give the same path). Git names a worktree's admin entry after the last path component, and wtctl accepts only the entry names it can verify: the last component of a rendered path must begin with an ASCII letter or digit and hold only ASCII letters, digits, `.`, `_` and `-` once git has replaced the characters it refuses. A template whose directory name falls outside that (for example one that begins with a space, a non-ASCII character or `{{`) is not refused up front: create fails after `git worktree add` with `create_failed` ("the new worktree does not point at an admin entry") and the record stays `creating` until reconcile. Keep the last component of the template to ASCII letters, digits, `.`, `_` and `-` together with `{name}` or `{id}`.
+
+*Collisions.* Two repos with the same `{name}` get the same directory when the template holds nothing that differs per repo: with `{root}/{name}`, a worktree `fix` of one repo and a worktree `fix` of another both want `<root>/fix`, and the second create exits non-zero because the path is taken (the overlap checks of Locations apply across repos). `{id}` is unique per record, so `{root}/{id}` never collides, but the directory no longer carries the name. `{host}` and `{path}` keep repos apart at the price of the levels in the table above. Per-repo literal prefixes keep repos apart only if the prefixes differ.
 
 ## Clone resolution
 
@@ -841,7 +866,7 @@ What each single-target command does with a record in each state (exit code and 
 ### `create`
 
 ```text
-wtctl create (--repo <repo-id> | --here) [--branch B | --detach] [--base BRANCH] [--ref SHA] [--name N] [--holder H]
+wtctl create (--repo <repo-id> | --here) [--branch B | --detach] [--base BRANCH] [--ref SHA | --from-head] [--name N] [--holder H]
              [--label k=v]... [--no-bootstrap] [--copy-env] [--sparse DIR]... [--hook NAME=CMD]...
              [--override-escalation] [--actor A] [--decision-id ID]...
 wtctl create --throwaway --repo <repo-id> --ref SHA [--source auto|local|remote] [--depth N]
@@ -855,6 +880,20 @@ wtctl create --throwaway --repo <repo-id> --fetch-ref REF [--from-url URL] [--so
 <a id="create-here"></a>
 
 **`--here`** names the repo by the current directory instead of `--repo`, in either mode; `--here` with `--repo` or `--throwaway` exits 2. wtctl finds the repository by reading files (no git repository discovery; the only git call is one hardened `git config --no-includes` read of the `origin` URL, below): the nearest ancestor of the resolved current directory that has a `.git` entry gives the common git dir (a `.git` directory, or the `commondir` of the admin entry a `.git` file names). A current directory inside a wtctl record's linked worktree (owned or adopted) or inside the throwaway root exits 2; a main checkout is fine. The repo id comes from the first of these that yields one: the configured repos whose `clone` has that common dir; the clones recorded in `state.db` with it; the URL of its `origin` remote, as for [`adopt`](#adopt). No `.git` or no id exits 10, `not_found`; several ids exit 21. Then [clone resolution](#clone-resolution) runs for that id as for `--repo`, without auto-clone, and must yield **the same common git dir**, else exit 12, `remote_mismatch`: wtctl never creates the worktree in another clone than the one the caller stands in. A `.git` entry that is a link, a `.git` file that is not a single `gitdir:` line, or a linked worktree whose admin entry does not name that directory back is not a repository (exit 10, the search does not continue to an outer directory). A directory that is itself a git directory (a regular `HEAD` with `objects` and `refs` directories: a bare repository, a `.git` directory, a module directory) is never climbed out of: a current directory in or below one, at any level of the search, exits 10. A `.git` file whose admin entry has no `commondir` (separate git dir, submodule) is accepted only if the git directory it names has a `core.worktree` (read as a bounded file, no git) that resolves to the directory holding the `.git` file, or, with no `core.worktree` (as `git clone --separate-git-dir` leaves it), is not itself a working tree's `.git` directory or inside one; a pointer at another clone's `.git` exits 10. For that no-`commondir`, no-`core.worktree` case the identity check is only that the named git directory has no `.git` path component, and the comparison of the clone's common git dir with the resolved clone (`same_clone`) remains the final guard. A configured clone is compared with the one the caller stands in by the same resolution, so a clone whose `.git` is a file matches. A linked worktree of the clone that wtctl has no record of is fine. Paths are compared by file identity, not spelling. Several ids exit 21 with `candidates` (`id` null, the clone path). The rest is [Create order](#create-order).
+
+<a id="create-from-head"></a>
+
+**Starting at the main checkout's `HEAD`, and the merge target.** A caller that works on top of the commits of the clone's checked-out branch (local, unpushed ones included) and later merges back into a named local branch needs the start commit and the recorded base from one call:
+
+```text
+wtctl create --here --ref "$(git rev-parse HEAD)" --base <target>     # explicit
+wtctl create --here --from-head [--base <target>]                     # the same, wtctl reads HEAD
+```
+
+- **What is recorded.** The new branch (or the detached worktree) starts at the start commit (`head_at_create`, and `ref`). The record's `base` is `refs/heads/<target>` and `base_sha` is the tip of that base **when create ran**; both are members of the record in `create --json` (`.record.base`, `.record.base_sha`), so a script can print "merge into `<base>`". `base_sha` is **not** the start commit when they differ: with `--ref` ahead of the base tip, `base_sha` is the older base tip and `head_at_create` the start commit. In [local mode](#local-create) and for a repo with [no remote](#local-no-remote) the base resolves to the clone's local `refs/heads/<target>` (a missing, symbolic or non-commit one exits 12, `ref_not_found`). With a remote and not in local mode the base resolves as in [Create order](#create-order) step 9 (the remote's branch when it has one, else the local one), so `base_sha` can be the remote's (or the mirror's) tip, which need not be an ancestor of the start commit.
+- **Errors of the recipe.** The `--ref` rules are unchanged: not a full 40-hex id exits 2; a commit that is neither in the clone nor in the mirror exits 12, `ref_not_found`. `--base` rules are unchanged (a branch name, not a `refs/` name; exit 12 when it does not resolve). `--here` from a linked worktree exits 2, from outside a repository exits 10, as for any `--here`.
+- **`--from-head`** (a worktree create, not `--throwaway`; with `--repo` or `--here`, in either mode) reads the `HEAD` of the **clone** (the main checkout: the one `--here` stands in, or the resolved clone of `--repo`) and uses its commit as `--ref`. The base is `--base` when given, else the local branch `HEAD` has checked out. A detached `HEAD`, or a `HEAD` that is a symbolic ref outside `refs/heads/` (for example `refs/remotes/origin/main` or a tag), is treated alike: without `--base` it exits 2 (the message says to pass `--base` or check out a branch); with `--base` it starts at the commit `HEAD` resolves to. A `HEAD` that points at a branch with no commits yet (unborn) exits 12, `ref_not_found`. `--from-head` with `--ref` exits 2; with `--throwaway` exits 2. Everything else is the `--ref` plus `--base` behavior above (same checks, same errors, same record), so a `--branch` that already exists is `branch_exists` as with `--ref` and `--base`. `--from-head` only reads the clone: it runs only read-only git commands (`symbolic-ref`, `rev-parse` and the `status` of the next bullet) and never changes the checkout.
+- **Uncommitted work is not copied.** The worktree is built from a commit, so uncommitted changes and untracked files of the main checkout are **not** in it, and nothing is copied. With `--from-head`, and with `--here` plus `--ref`, create checks the clone's working tree (one hardened, read-only `git status`, no index write, nothing copied) and, when it has uncommitted changes (tracked changes or untracked, not ignored, files), adds one line to `warnings` (no new member, exit unchanged) that says so. The check never refuses and never changes an exit code; a status that fails, times out or prints output that cannot be read adds a warning that the check could not be made. Changes inside a submodule are not reported (the hardened `status` ignores submodules). A create without these options does not run the check, and a clean tree or a bare clone adds nothing. (`copy_env`, see [Bootstrap](#bootstrap) step 2, still copies its own ignored files, unrelated to this warning.)
 
 ### `list`
 
@@ -1110,7 +1149,7 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
 | `root` | `~/wtctl` | base of the default locations ([Locations](#locations)) |
 | `worktree_root` | null (`<root>/worktrees`) | [Locations](#locations) |
 | `throwaway_root` | null (`<root>/throwaway`) | [Locations](#locations) |
-| `worktree_path` | `{root}/{host}/{path}/{name}` | [Locations](#locations); must start with `{root}/` and contain `{name}` or `{id}` |
+| `worktree_path` | `{root}/{host}/{path}/{name}` | [Locations](#locations), [Layout and depth](#layout-and-depth); must start with `{root}/` and contain `{name}` or `{id}` |
 | `branch_template` | `wt/{name}` | [Create order](#create-order) step 7 |
 | `branch_prefix` | `""` | prepended to template-built branch names only |
 | `search_roots` | `[]` | [Clone resolution](#clone-resolution) discovery; empty = off |
@@ -1145,6 +1184,7 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
 | `repos.<id>.remote` | `origin` | the clone's remote whose URL is recorded; null: no remote ([No remote](#local-no-remote); needs `local_mode`, `clone`, `base` and a `local/` id) |
 | `repos.<id>.local_mode` | false | [Local mode](#local-mode): worktrees are removable when contained in the local base |
 | `repos.<id>.worktree_root` | null | per-repo `worktree_root` |
+| `repos.<id>.worktree_path` | null (inherit) | per-repo `worktree_path`: same validation as the global key; precedence per repo, then `WTCTL_WORKTREE_PATH`/file, then the default |
 | `repos.<id>.auto_clone` | null (inherit) | per-repo `auto_clone` |
 | `repos.<id>.base` | null | default base branch; null = the remote's default branch. In [local mode](#local-containment) also the removal base of records that have none |
 | `repos.<id>.branch_template` | null | per-repo `branch_template` |

@@ -56,7 +56,7 @@
     },
     "worktree_path": {
       "type": "string",
-      "pattern": "^\\{root\\}/[^\\n]*\\{(name|id)\\}",
+      "pattern": "^\\{root\\}/[^\\n]*\\{(name|id)\\}[^\\n]*(?![\\s\\S])",
       "default": "{root}/{host}/{path}/{name}",
       "description": "Must start with {root}/ and contain {name} or {id}."
     },
@@ -650,6 +650,15 @@
             }
           ],
           "default": null
+        },
+        "worktree_path": {
+          "type": [
+            "string",
+            "null"
+          ],
+          "pattern": "^\\{root\\}/[^\\n]*\\{(name|id)\\}[^\\n]*(?![\\s\\S])",
+          "default": null,
+          "description": "null: inherit the global worktree_path. Same rules as the global key: must start with {root}/ and contain {name} or {id}."
         },
         "auto_clone": {
           "type": [

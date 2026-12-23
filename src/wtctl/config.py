@@ -236,6 +236,11 @@ class RepoSetup(_Model):
     declaration: SetupDeclaration | None = None
 
 
+WorktreePath = Annotated[
+    StrictStr, StringConstraints(pattern=r"^\{root\}/[^\n]*\{(name|id)\}[^\n]*\Z")
+]
+
+
 class RepoConfig(_Model):
     clone: Dir | None = None
     clone_url: NonEmpty | None = None
@@ -244,6 +249,7 @@ class RepoConfig(_Model):
     )
     local_mode: StrictBool = False
     worktree_root: Dir | None = None
+    worktree_path: WorktreePath | None = None
     auto_clone: StrictBool | None = None
     base: NonEmpty | None = None
     branch_template: NonEmpty | None = None
@@ -264,6 +270,7 @@ class RepoSettings:
     remote: str | None
     local_mode: bool
     worktree_root: str
+    worktree_path: str
     auto_clone: bool
     base: str | None
     branch_template: str
@@ -285,9 +292,7 @@ class Config(_Model):
     root: Dir = "~/wtctl"
     worktree_root: Dir | None = None
     throwaway_root: Dir | None = None
-    worktree_path: Annotated[
-        StrictStr, StringConstraints(pattern=r"^\{root\}/[^\n]*\{(name|id)\}[^\n]*\Z")
-    ] = "{root}/{host}/{path}/{name}"
+    worktree_path: WorktreePath = "{root}/{host}/{path}/{name}"
     branch_template: NonEmpty = "wt/{name}"
     branch_prefix: StrictStr = ""
     search_roots: list[Dir] = Field(default_factory=list)
@@ -369,6 +374,7 @@ class Config(_Model):
             remote=rc.remote,
             local_mode=rc.local_mode,
             worktree_root=rc.worktree_root or self.effective_worktree_root,
+            worktree_path=rc.worktree_path or self.worktree_path,
             # without a remote there is nothing to clone from, whatever the global says
             auto_clone=rc.remote is not None
             and (self.auto_clone if rc.auto_clone is None else rc.auto_clone),

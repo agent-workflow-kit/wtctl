@@ -19,7 +19,8 @@ throwaway_root: null
 # Worktree path template. Variables: {root} {host} {path} {name} {id}.
 # NOTE: {root} is the WORKTREE root (worktree_root, default <root>/worktrees),
 # not the root key above: write "{root}/{host}/...", never "{root}/worktrees/...".
-# Must start with {root}/ and contain {name} or {id}.
+# Must start with {root}/ and contain {name} or {id}. repos.<id>.worktree_path overrides it
+# per repo. Depth below {root}: see "Layout and depth" in docs/interface.md.
 worktree_path: "{root}/{host}/{path}/{name}"
 # Branch name when --branch is not given. Variables: {name} {id} {date}.
 branch_template: "wt/{name}"
@@ -139,6 +140,7 @@ repos: {}
 #       local_mode: false        # true: create starts from the local base branch; removable only
 #                                # when merged into it
 #       worktree_root: null
+#       worktree_path: null      # null: the global worktree_path (same rules, e.g. "{root}/{name}")
 #       auto_clone: null         # null: inherit
 #       base: null               # null: the remote's default branch
 #       branch_template: null
