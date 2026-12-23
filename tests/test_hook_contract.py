@@ -244,7 +244,8 @@ def test_error_not_found_and_no_tty_confirmation(w: E2E) -> None:
 
 def test_force_stays_human_only_and_is_an_error_outcome(w: E2E) -> None:
     rec = made(w, "frc")
-    refusal(w, ("remove", rec["id"], "--holder", "h", "--yes", "--force"), 2, "usage", None, "error")
+    argv = ("remove", rec["id"], "--holder", "h", "--yes", "--force")
+    refusal(w, argv, 2, "usage", None, "error")
 
 
 # -- the classification itself -------------------------------------------------------------------
@@ -276,4 +277,5 @@ def test_error_line_is_bounded_escaped_and_keeps_code_and_reason() -> None:
     assert len(line) <= ERROR_LINE_MAX and "\n" not in line
     assert line.startswith("wtctl: refused: bad\\x0a\\x1b[2J\\u202e")
     assert line.endswith("... (dirty)")
-    assert error_line(WtctlError("not_found", "no such record")) == "wtctl: not_found: no such record"
+    plain = error_line(WtctlError("not_found", "no such record"))
+    assert plain == "wtctl: not_found: no such record"
