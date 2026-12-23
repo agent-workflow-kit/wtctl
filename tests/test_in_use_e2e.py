@@ -108,9 +108,12 @@ def test_wait_idle_clears_when_the_process_exits_within_the_wait(
     h = hold(w, holders, wt)
     first = start_remove(w, rec["id"], "--yes", "--wait-idle", "120s")
     try:
-        # The wait holds the record lease for its whole duration, so a second call on the record
-        # exiting 12 `busy` proves the first is past start-up and inside its wait. That call
-        # changes nothing: it only fails to take the lease.
+        # A second call on the record exiting 12 `busy` proves only that the first remove holds
+        # the record lease and is past process start-up. The lease is taken before the integrity,
+        # baseline and mirror steps, so it does not prove the wait has begun. The 1.5 s dwell below
+        # then makes it overwhelmingly likely, though not provable from outside, that the first
+        # scan has happened. The guard after the dwell fails loudly if the first remove finished
+        # before the release. The probe changes nothing: it only fails to take the lease.
         deadline = time.monotonic() + 60
         while True:
             code, _ = w.wtctl("remove", rec["id"], "--yes", "--lease-wait", "1s")
@@ -132,6 +135,7 @@ def test_wait_idle_clears_when_the_process_exits_within_the_wait(
             except subprocess.TimeoutExpired:
                 first.kill()
                 first.wait(timeout=10)
+            first.communicate(timeout=10)  # drain and close the pipes: no ResourceWarning
 
 
 def test_wait_idle_is_bounded_and_still_refuses_after_it_elapses(
