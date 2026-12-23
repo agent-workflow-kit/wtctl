@@ -1,0 +1,11 @@
+# ~/.config/wtctl/config.yaml for a repository with no remote, driven by hooks.
+# Start from `wtctl config suggest` (run it in the repository) and review every line.
+worktree_root: /path/to/worktrees
+repos:
+  local/app:
+    clone: /path/to/repo
+    base: main
+    local_mode: true
+    remote: null
+    # One level below the worktree root: <root>/app-<name>.
+    worktree_path: "{root}/app-{name}"

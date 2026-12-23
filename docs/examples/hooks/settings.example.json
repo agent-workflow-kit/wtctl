@@ -1,0 +1,18 @@
+{
+  "hooks": {
+    "WorktreeCreate": [
+      {
+        "hooks": [
+          { "type": "command", "command": "/path/to/hooks/wtctl-create.sh" }
+        ]
+      }
+    ],
+    "WorktreeRemove": [
+      {
+        "hooks": [
+          { "type": "command", "command": "/path/to/hooks/wtctl-remove.sh" }
+        ]
+      }
+    ]
+  }
+}
