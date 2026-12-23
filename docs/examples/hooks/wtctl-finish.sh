@@ -76,7 +76,18 @@ git_ diff --no-renames --name-only -z "$base_ref...$branch_ref" >"$difflist" </d
 # Paths are NUL-separated; a newline inside a name cannot be handled line by line, so refuse.
 [ "$(tr -d '\000' <"$difflist" | wc -l)" -eq 0 ] ||
     fail 20 'the branch changes a path with a newline in its name: a person merges it'
-git_ check-ignore -z --stdin <"$difflist" 2>/dev/null | tr '\000' '\n' |
+# check-ignore exits 0 (some ignored) or 1 (none); anything else (for example 128 when a
+# directory of the checkout is a symbolic link) is an error, never "nothing is ignored".
+ci_out=$(mktemp "${TMPDIR:-/tmp}/wtctl-finish.XXXXXX") || fail 1 'cannot make a temporary file'
+ci_err=$(mktemp "${TMPDIR:-/tmp}/wtctl-finish.XXXXXX") || { rm -f -- "$ci_out"; fail 1 'cannot make a temporary file'; }
+trap 'rm -f -- "$difflist" "$ignored_list" "$ci_out" "$ci_err"' EXIT
+ci=0
+git_ check-ignore -z --stdin <"$difflist" >"$ci_out" 2>"$ci_err" || ci=$?
+case $ci in
+    0 | 1) : ;;
+    *) fail 1 "git check-ignore failed (exit $ci): $(head -n 1 "$ci_err")" ;;
+esac
+tr '\000' '\n' <"$ci_out" |
     while IFS= read -r changed; do
         if [ -e "$repo/$changed" ] || [ -L "$repo/$changed" ]; then
             printf '%s\n' "$changed"

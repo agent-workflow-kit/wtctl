@@ -824,6 +824,53 @@ def test_finish_a_merge_tree_failure_is_an_error_not_a_conflict(w: World) -> Non
     assert w.git("rev-parse", "HEAD") == before
 
 
+def run_finish_with(w: World, shim: dict[str, str]) -> subprocess.CompletedProcess[str]:
+    return subprocess.run(
+        [str(FINISH), str(w.clone), "wt/feat", "main"], env={**w.env, **shim},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )  # fmt: skip
+
+
+def test_finish_a_check_ignore_failure_fails_closed(w: World) -> None:
+    path = w.create("feat")
+    w.commit("work", cwd=path)
+    before = w.git("rev-parse", "HEAD")
+    shim = git_shim(w, "exit 0")
+    shimgit = Path(shim["PATH"].split(os.pathsep)[0]) / "git"
+    shimgit.write_text(
+        shimgit.read_text().replace(
+            "    merge-tree)",
+            "    check-ignore) echo 'fatal: boom' >&2; exit 128 ;;\n    merge-tree)",
+            1,
+        )
+    )
+    r = run_finish_with(w, shim)
+    assert r.returncode == 1 and r.stdout == ""
+    assert "check-ignore failed" in r.stderr and "boom" in r.stderr
+    assert w.git("rev-parse", "HEAD") == before
+    assert w.git("rev-parse", "refs/heads/main") == before
+
+
+def test_finish_with_a_symlinked_directory_in_the_main_checkout_fails_closed(w: World) -> None:
+    (w.clone / ".gitignore").write_text("d\n")
+    w.git("add", ".gitignore")
+    w.git("commit", "-q", "-m", "ignore")
+    path = w.create("feat")
+    (path / "d").mkdir()
+    (path / "d" / "f").write_text("x")
+    w.git("add", "-f", "d/f", cwd=path)
+    w.git("commit", "-q", "-m", "w", cwd=path)
+    elsewhere = w.tmp / "elsewhere"
+    elsewhere.mkdir()
+    (elsewhere / "f").write_text("keep")
+    (w.clone / "d").symlink_to(elsewhere)
+    before = w.git("rev-parse", "refs/heads/main")
+    r = finish(w)
+    assert r.returncode != 0 and r.stdout == ""
+    assert w.git("rev-parse", "refs/heads/main") == before
+    assert (elsewhere / "f").read_text() == "keep"
+
+
 def test_finish_a_real_conflict_is_still_exit_21_through_a_merge_tree_status_of_1(
     w: World,
 ) -> None:
@@ -847,3 +894,17 @@ def test_finish_needs_git_2_38(w: World) -> None:
     assert r.returncode == 1 and r.stdout == ""
     assert "needs git 2.38 or newer (wtctl itself needs 2.34.1)" in r.stderr
     assert w.git("rev-parse", "HEAD") == before
+
+
+def test_create_a_lone_surrogate_in_the_payload_is_a_clean_rejection(w: World) -> None:
+    r = w.run(CREATE, '{"name":"a\\ud800"}', {"WTCTL_BIN": "/bin/false"})
+    assert r.returncode == 2 and r.stdout == ""
+    assert r.stderr.startswith("wtctl: usage: ") and r.stderr.count("\n") == 1
+    assert "Traceback" not in r.stderr
+
+
+def test_remove_a_lone_surrogate_in_the_payload_is_a_clean_rejection(w: World) -> None:
+    r = w.run(REMOVE, '{"worktree_path":"/a\\ud800"}', {"WTCTL_BIN": "/bin/false"})
+    assert r.returncode == 2 and r.stdout == "error\n"
+    assert r.stderr.startswith("wtctl: usage: ") and r.stderr.count("\n") == 1
+    assert "Traceback" not in r.stderr

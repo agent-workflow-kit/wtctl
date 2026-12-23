@@ -25,7 +25,8 @@ fail() { # fail <exit> <code> <message>
 
 # Print one string member of the JSON object on stdin. Exit 3: not a JSON object; 4: the value
 # holds a newline or NUL (which "$(...)" would silently trim); 5: the second argument is "must"
-# and the member is present but not a non-empty string. An absent member prints nothing.
+# and the member is present but not a non-empty string; 6: the value is not valid text (a lone
+# surrogate escape such as \ud800 cannot be written out). An absent member prints nothing.
 # The payload is data: it is only parsed, never run, and no value is spliced into code.
 json_member() { # json_member <member> [must]
     python3 -I -c '
@@ -43,14 +44,18 @@ if not isinstance(value, str) or (value == "" and sys.argv[2] == "must"):
     sys.exit(5 if sys.argv[2] == "must" else 0)
 if "\n" in value or "\0" in value:
     sys.exit(4)
-sys.stdout.write(value)
-' "$1" "${2:-}"
+try:
+    sys.stdout.write(value)
+except UnicodeEncodeError:
+    sys.exit(6)
+' "$1" "${2:-}" 2>/dev/null
 }
 
 bad_member() { # bad_member <status> <member>
     case $1 in
         3) fail 2 usage 'the payload is not a JSON object' ;;
         4) fail 2 usage "the payload \"$2\" holds a newline or NUL" ;;
+        6) fail 2 usage "the payload \"$2\" is not valid text" ;;
         *) fail 2 usage "the payload \"$2\" is not a non-empty string" ;;
     esac
 }

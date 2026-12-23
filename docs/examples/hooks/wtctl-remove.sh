@@ -66,10 +66,15 @@ if isinstance(value, str):
     # "$(...)" would trim a trailing newline: refuse a newline or NUL anywhere in the value
     if "\n" in value or "\0" in value:
         sys.exit(4)
-    sys.stdout.write(value)
-' worktree_path) || case $? in
+    try:
+        sys.stdout.write(value)
+    except UnicodeEncodeError:
+        sys.exit(6)
+' worktree_path 2>/dev/null) || case $? in
+    3) fail 2 error usage 'the payload is not a JSON object' ;;
     4) fail 2 error usage 'the payload "worktree_path" holds a newline or NUL' ;;
-    *) fail 2 error usage 'the payload is not a JSON object' ;;
+    6) fail 2 error usage 'the payload "worktree_path" is not valid text' ;;
+    *) fail 2 error usage 'cannot parse the payload' ;;
 esac
 
 # An absolute path with no newline: a relative one could be read as an option or resolved
