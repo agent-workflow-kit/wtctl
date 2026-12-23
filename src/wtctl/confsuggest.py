@@ -17,7 +17,8 @@ HEADER = (
     "## wtctl config suggest: REVIEW BEFORE USE.",
     "## This text is a suggestion. wtctl wrote nothing and enabled nothing.",
     "## To use it, read it, then copy it into your config (config.yaml or a file in config.d/)",
-    "## and remove the leading '# ' of the lines that have it; lines that start with '## ' are notes.",
+    "## and remove the leading '# ' of the lines that have it; lines that start with '## ' are",
+    "## notes.",
     "## Setup scripts, bootstrap and other features are never part of a suggestion.",
 )
 _BAD_ID_CHARS = re.compile(r"[^A-Za-z0-9._-]+")
@@ -124,14 +125,15 @@ def suggest(ctx: Context) -> Suggestion:
     try:
         return _suggest(ctx)
     except hardgit.UnsafePathError as exc:  # e.g. a newline in the git directory's path
-        raise UsageError(f"config suggest: the repository path is not safe for git: {exc}") from None
+        raise UsageError(f"config suggest: the repository path is not safe: {exc}") from None
 
 
 def _suggest(ctx: Context) -> Suggestion:
     try:
         cwd = os.path.realpath(os.getcwd())
     except OSError as exc:
-        raise WtctlError("not_found", f"the current directory cannot be read: {exc.strerror}") from None
+        msg = f"the current directory cannot be read: {exc.strerror}"
+        raise WtctlError("not_found", msg) from None
     _check_not_throwaway(ctx, cwd)
     where = here.find_checkout(cwd)
     clone = _clone_path(where)
@@ -155,7 +157,9 @@ def _suggest(ctx: Context) -> Suggestion:
     branch = _branch(ctx, where, clone)
     lines = list(HEADER)
     if origin is None:
-        lines.append("## The repo has no 'origin' remote, so the entry is a local-mode repo with none.")
+        lines.append(
+            "## The repo has no 'origin' remote: the entry is a local-mode repo with none."
+        )
     else:
         lines.append(
             "## Local mode and other features are opt-ins you may add yourself (docs/interface.md)."

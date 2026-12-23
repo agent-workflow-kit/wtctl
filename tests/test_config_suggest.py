@@ -101,7 +101,9 @@ def test_repo_with_origin(capsys, world, monkeypatch) -> None:
     r = suggest(capsys, world)
     assert r.code == 0, r.err
     doc = parse(r.out, world)
-    assert doc == {"repos": {"example.com/team/proj": {"clone": os.path.realpath(repo), "base": "main"}}}
+    assert doc == {
+        "repos": {"example.com/team/proj": {"clone": os.path.realpath(repo), "base": "main"}}
+    }
 
 
 def test_json(capsys, world, monkeypatch) -> None:
@@ -215,9 +217,9 @@ def test_directory_name_with_no_usable_id(capsys, world, monkeypatch) -> None:
 
 
 HOSTILE_BRANCHES = [
-    "x\"\n  evil: true",  # rejected by git itself; kept to prove the guard
+    'x"\n  evil: true',  # rejected by git itself; kept to prove the guard
     "a#b",
-    "q\"uote",
+    'q"uote',
     "back\\slash",
     "'single'",
     "é-ünï-日本",
@@ -248,7 +250,15 @@ def test_hostile_branch_names(capsys, world, monkeypatch, branch: str) -> None:
 
 @pytest.mark.parametrize(
     "dirname",
-    ['we"ird', "back\\slash", "new\nline", "tab\tname", "hash # x", "uni\u202ebidi", "e\x1b[31mred"],
+    [
+        'we"ird',
+        "back\\slash",
+        "new\nline",
+        "tab\tname",
+        "hash # x",
+        "uni\u202ebidi",
+        "e\x1b[31mred",
+    ],
 )
 def test_hostile_clone_paths(capsys, world, monkeypatch, dirname: str) -> None:
     repo = make_repo(world / "work" / dirname)
@@ -323,7 +333,9 @@ def test_runs_no_project_code(capsys, world, monkeypatch) -> None:
     assert not marker.exists()
 
 
-@pytest.mark.parametrize("text", ['a"b', "a\nb: c", "\\", "#x", "é", "\U0001f600", "\x00\x7f", "' - "])
+@pytest.mark.parametrize(
+    "text", ['a"b', "a\nb: c", "\\", "#x", "é", "\U0001f600", "\x00\x7f", "' - "]
+)
 def test_quote_round_trips_and_stays_one_ascii_line(text: str) -> None:
     from wtctl.confsuggest import quote
 
