@@ -328,10 +328,13 @@ def test_refused_unpushed_at_the_cli(
     rr.start(capsys)
     rr.push_work("a")
     cfg = rr.config()
-    base = [sys.executable, "-m", "wtctl", "--config", cfg, "--actor", "auto:tester"]
     for flags in ([], ["--json"]):
+        argv = [
+            sys.executable, "-m", "wtctl", "--config", cfg, *flags,
+            "--actor", "auto:tester", "remove", rr.rid, "--yes",
+        ]  # fmt: skip
         r = subprocess.run(
-            [*base[:5], *flags, *base[5:], "remove", rr.rid, "--yes"], env=dict(os.environ),
+            argv, env=dict(os.environ),
             stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
         )  # fmt: skip
         assert r.returncode == 20, (r.stdout, r.stderr)

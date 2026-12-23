@@ -1149,7 +1149,7 @@ What a caller with no terminal (a worktree hook of an agent tool, a script, cron
 
 ### The error line on stderr
 
-Every failure wtctl reports itself (every non-zero exit it chooses, in human mode and with `--json`) of a non-interactive call (`--yes`, or no TTY) writes **first** on stderr one line. The exceptions are the interactive `remove` prompt and `clone`, which write a summary or a prompt before they can fail, and a run [ended by a signal, a timeout or a closed stdout pipe](#runs-ended-without-the-line):
+A non-interactive call (`--yes`, or no TTY) that fails writes **first** on stderr one line. This covers every non-zero exit wtctl chooses itself, in human mode and with `--json`. Two commands are exceptions because they write a summary or a prompt before they can fail: the interactive `remove` prompt and `clone`. Runs that end without the line are listed in [Runs ended without the line](#runs-ended-without-the-line): a signal, the caller's timeout, and a closed stdout pipe during `create`. The line has this form:
 
 ```text
 wtctl: <code>: <message> (<reason>)
