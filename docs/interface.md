@@ -927,7 +927,7 @@ wtctl remove <id|path> [--merged-head SHA] [--keep-branch] [--holder H] [--force
              [--hook NAME=CMD]... [--override-escalation] [--actor A] [--decision-id ID]...
 ```
 
-Removes a worktree ([Remove order](#remove-order)) or a throwaway ([Throwaway removal](#throwaway-removal)). `--merged-head` is a full 40-hex sha. `--holder` names the caller's own [holder](#records), which does not block the removal. `--json`: `{"record", "checks", "overridden", "branch_deleted", "branch_kept_reason", "warnings"}` (`schemas/cli/remove.json`); `overridden` names the checks a human `--force` overrode (empty when nothing was forced); on a refusal the error object carries `reason` and `checks` (`schemas/cli/error.json`). With `--dry-run` it prints the [`status`](#status) object plus `"dry_run": true` (the second branch of `schemas/cli/remove.json`) and exits 0, 2, 10 or 21, as `status` does. Exit 0, 1 (`partial`), 2, 10, 11, 12 (`fetch_failed`, `auth_required`, `remote_mismatch` for a [record made without a remote](#local-null-record)), 13, 20 (`main_worktree`, `unlinked`, `locked`, `repo_config_changed`, `in_use`, `held`, `dirty`, `unpushed`), 21. `--wait-idle` waits for processes to leave ([In-use detection](#in-use-detection)). `--skip-teardown`, a [human-only flag](#audit-and-log), runs no [setup script](#setup-teardown) and keeps the record's reserved values (exit 2 for throwaways). In [local mode](#local-removal) `--merged-head` exits 2 and a completed removal and `--dry-run` carry `ignored_deletions`.
+Removes a worktree ([Remove order](#remove-order)) or a throwaway ([Throwaway removal](#throwaway-removal)). `--merged-head` is a full 40-hex sha. `--holder` names the caller's own [holder](#records), which does not block the removal. `--json`: `{"record", "checks", "overridden", "branch_deleted", "branch_kept_reason", "warnings", "outcome"}` (`schemas/cli/remove.json`; `outcome` is `removed`, present on a removal and absent with `--dry-run`, see the [Hook contract](#hook-contract)); `overridden` names the checks a human `--force` overrode (empty when nothing was forced); on a refusal the error object carries `reason` and `checks` (`schemas/cli/error.json`). With `--dry-run` it prints the [`status`](#status) object plus `"dry_run": true` (the second branch of `schemas/cli/remove.json`) and exits 0, 2, 10 or 21, as `status` does. Exit 0, 1 (`partial`), 2, 10, 11, 12 (`fetch_failed`, `auth_required`, `remote_mismatch` for a [record made without a remote](#local-null-record)), 13, 20 (`main_worktree`, `unlinked`, `locked`, `repo_config_changed`, `in_use`, `held`, `dirty`, `unpushed`), 21. `--wait-idle` waits for processes to leave ([In-use detection](#in-use-detection)). `--skip-teardown`, a [human-only flag](#audit-and-log), runs no [setup script](#setup-teardown) and keeps the record's reserved values (exit 2 for throwaways). In [local mode](#local-removal) `--merged-head` exits 2 and a completed removal and `--dry-run` carry `ignored_deletions`.
 
 ### `bootstrap`
 
@@ -1047,17 +1047,20 @@ Exit 0, 1, 2, 12 (`--probe` adds no exit code).
 | 20 | refused, with `reason` (below) |
 | 21 | ambiguous selector, with `candidates` |
 
+The stderr error line of every failure is described in the [Hook contract](#the-error-line-on-stderr).
+
 Refusal reasons: `dirty`, `unpushed` and `repo_config_changed` (shared, design guide section 4.2), and wtctl's own `branch_in_use`, `branch_exists`, `path_exists`, `in_use`, `held`, `unlinked`, `not_owned`, `main_worktree`, `locked`, `teardown` ([Teardown](#setup-teardown)). `in_use` is wtctl's own reason, distinct from the shared `live` (which means a live agent session): wtctl cannot know about sessions, only processes. wtctl defines no tool-specific exit codes (22+). In [local mode](#local-mode) the reason is `unmerged`, not `unpushed` (exit code 20 is unchanged): the work is not merged into the local base (or is an abandoned commit, or the base is unavailable, which has the same `unmerged` reason and tells its cause apart in `details`, not in the reason: the message differs: `<id> has commits whose containment cannot be checked: the base <ref> is unavailable (<problem>)`, or `the local base` when it has no ref, with no squash or rebase advice, since merging cannot fix a missing base); otherwise the message reads `<id> has commits that are not merged into <base>` and says that a squash or rebase merge leaves the original commits uncontained and does not count. Repos without local mode keep `unpushed`. **Breaking for local-mode callers** that match `unpushed` (D87): match `unmerged` there. The mode is read at each call, so a refusal follows the mode at that time. On `unmerged` do not retry in a loop: merge with git (fast-forward or merge commit) and retry once, or stop and report.
 
 ## Errors
 
-With `--json`, every non-zero exit prints `{"error": {...}}` on stdout (`schemas/cli/error.json`); the human message goes to stderr.
+With `--json`, every non-zero exit prints `{"error": {...}}` on stdout (`schemas/cli/error.json`); the human message goes to stderr, as the first line described in the [Hook contract](#the-error-line-on-stderr).
 
 | Field | Present |
 |---|---|
 | `code` | always |
 | `message` | always |
 | `reason` | exit 20 |
+| `outcome` | optional, `remove` only; absent means `error` ([Hook contract](#hook-contract)) |
 | `checks` | exit 20 from `remove` (the check results that ran) |
 | `holder_path`, `holder_id` | `branch_in_use`; `holder_id` also on `path_exists` when a live record holds the path |
 | `processes` | `in_use`: `[{"pid", "command", "path"}]` (`command` and `path` untrusted) |
@@ -1146,13 +1149,17 @@ What a caller with no terminal (a worktree hook of an agent tool, a script, cron
 
 ### The error line on stderr
 
-Every failure of every command (every non-zero exit, in human mode and with `--json`) writes **first** on stderr one line:
+Every failure wtctl reports itself (every non-zero exit it chooses, in human mode and with `--json`) of a non-interactive call (`--yes`, or no TTY) writes **first** on stderr one line. The exceptions are the interactive `remove` prompt and `clone`, which write a summary or a prompt before they can fail, and a run [ended by a signal, a timeout or a closed stdout pipe](#runs-ended-without-the-line):
 
 ```text
 wtctl: <code>: <message> (<reason>)
 ```
 
-`<code>` is the `error.code`; `<message>` is the error's `message`, escaped; the parenthesised reason is present only for exit 20 and is the refusal `reason`. The line is one line (control, C1, line-separator and bidi characters in the message are escaped as `\xNN` / `\uNNNN`, so a name or a path taken from the repository cannot add lines or move the cursor), and at most 256 characters including the prefix: a longer message is cut with a trailing `...`, never the code or the reason. Anything longer (a usage block, a `--verbose` trace) comes after it, so `head -n 1` of stderr is the line and a caller needs nothing else for a log message. `--quiet` does not suppress it. The line replaces the `wtctl: error: <message> (<reason>)` line of earlier releases (same message and reason text, `error` replaced by the code); the message wording is not part of the contract, the prefix, the code and the reason are.
+`<code>` is the `error.code`; `<message>` is the error's `message`, escaped; the parenthesised reason is present when the error carries a reason (today only exit 20) and is that `reason`. The line is one line (control, C1, line-separator and bidi characters in the message are escaped as `\xNN` / `\uNNNN`, so a name or a path taken from the repository cannot add lines or move the cursor), and at most 256 characters (not bytes: up to about four times as many bytes in UTF-8) including the prefix: a longer message is cut with a trailing `...`, never the code or the reason. Anything longer (a usage block, a `--verbose` trace) comes after it, so `head -n 1` of stderr is the line and a caller needs nothing else for a log message. `--quiet` does not suppress it. The [Errors](#errors) and [Exit codes](#exit-codes) sections describe the same failures; this line is the one place a log message needs. The line replaces the `wtctl: error: <message> (<reason>)` line of earlier releases (same message and reason text, `error` replaced by the code); the message wording is not part of the contract, the prefix, the code and the reason are.
+
+### Runs ended without the line
+
+A run ended by a signal (SIGINT, SIGTERM, SIGKILL) or by the caller's timeout writes no wtctl error line and carries no `outcome`: a Python traceback or empty stderr and a negative or 128+N exit are all it leaves. A caller treats it as `error`. For `remove`, run it again, with the results of [`remove` run again](#concurrent-and-repeated-calls) (a call stopped part-way leaves a `partial` record that only a person finishes). A broken stdout pipe during `create` is the same kind of exception: it exits 1, the worktree may already exist, and stderr has no error line; check `wtctl list` or repeat the `create` (the [same `--name` and `--holder`](#concurrent-and-repeated-calls) returns the first call's record).
 
 ### `create`
 
@@ -1168,13 +1175,13 @@ The last row is the only failure with output on stdout: the worktree exists and 
 
 A caller with `--yes` and no TTY is never asked anything: `remove` never prompts (without `--yes` and without a TTY it exits 13, `confirmation_required`, after the checks pass). Its wall time is bounded by `--wait-idle` (at most `10m`; the wait is skipped when the option is absent), plus the time to take the record and clone leases (`lease_wait` each, then exit 12 `busy`), plus the time of the checks, the teardown script and the hooks, each with its own timeout.
 
-With `--json`, `remove` carries the outcome class in an additive `outcome` member: of the success object (`remove.json`, always `removed`; a `--dry-run` object has none) and of the error object (`error.json`) of every failure of a command line that parsed as `remove` (an argument-parsing failure, exit 2, has none; it is `error`). It is the carrier because a caller already parses that object for `reason`, and the class must be read from the same place for success and failure. In human mode the class is the exit code and the stderr line, per the table.
+With `--json`, `remove` carries the outcome class in an additive `outcome` member: of the success object (`remove.json`, always `removed`; a `--dry-run` object has none) and of the error object (`error.json`) of every failure of a command line that `remove` accepted, including exit 2 from the usage rules (for example `--force` by an `auto` actor). Only an argparse rejection of the command line (`remove` never identified) has none; an absent `outcome` means `error`. It is the carrier because a caller already parses that object for `reason`, and the class must be read from the same place for success and failure. In human mode the class is the exit code and the stderr line, per the table.
 
 | Outcome | Exit | `reason` / `code` | Meaning |
 |---|---|---|---|
 | `removed` | 0 | | the worktree or throwaway is gone |
 | `refused_unmerged` | 20 | `unmerged` (a [local-mode](#local-mode) repo), `unpushed` (a repo with a remote) | commits are not merged (not pushed). Do not retry in a loop: merge with git and retry once, or stop and report |
-| `refused_in_use` | 20 | `in_use`, `held`, `locked`, `dirty`, `teardown` | the worktree is occupied, claimed, locked, not clean, or its teardown failed: wait, release, clean or ask a person; nothing was deleted |
+| `refused_in_use` | 20 | `in_use`, `held`, `locked`, `dirty`, `teardown` | the worktree is occupied, claimed, locked, not clean, or its teardown failed: wait, release, clean or ask a person; nothing was deleted. `dirty` and `teardown` do not clear by themselves: do not retry blindly |
 | `refused_other` | 20 | every other reason: `repo_config_changed`, `branch_in_use`, `branch_exists`, `path_exists`, `unlinked`, `not_owned`, `main_worktree` | a person decides; nothing was deleted |
 | `busy` | 12 | `busy` | another process holds a lease past `lease_wait`: retry later |
 | `error` | any other | any other code (including 1, 2, 10, 11, 13, 21 and the other 12s) | the call failed or needs a person; read `code` |
@@ -1183,7 +1190,7 @@ The reason sets are those of the `refusal_reason` definition (`schemas/defs.json
 
 ### Stability
 
-The stderr error line (its `wtctl: <code>:` prefix, the reason suffix and the first-line position), the `create` stdout rules above, the outcome classes and which exit and reason map to each, and the `outcome` member are part of the interface as of interface 1.0.0 plus this addition: they change only under the semver rules of this document (a breaking change is a `!` commit and a major version; a new class or member is a minor). The message text after the code is not stable.
+The stderr error line (its `wtctl: <code>:` prefix, the reason suffix and the first-line position), the `create` stdout rules above, the outcome classes and which exit and reason map to each, and the `outcome` member are part of the interface, stable from the release that introduces this section: later changes follow the semver rules above (a breaking change is a `!` commit and a major version; a new class or member is a minor). The message text after the code is not stable.
 
 ### Concurrent and repeated calls
 

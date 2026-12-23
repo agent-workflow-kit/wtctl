@@ -9,6 +9,7 @@ One test per row of the contract: the stdout shape, the first stderr line, the e
 from __future__ import annotations
 
 import json
+import os
 import re
 import sqlite3
 import subprocess
@@ -19,8 +20,13 @@ from typing import Any
 
 import pytest
 
+from tests.createlib import CW
+from tests.createlib import REPO as CW_REPO
+from tests.removelib import RR
 from tests.schemacheck import validate
 from tests.test_local_e2e import E2E, HOOK, REPO, spawn_sleeper, stop
+from tests.test_setup_create_validate import opt_in, push_files
+from wtctl import setupenv
 from wtctl.errors import REFUSAL_REASONS, WtctlError, remove_outcome
 from wtctl.gateway import system_process_identity
 from wtctl.output import ERROR_LINE_MAX, error_line
@@ -98,8 +104,8 @@ def test_create_failure_has_empty_stdout_and_the_error_line_first(w: E2E) -> Non
 
 def test_create_unknown_repo_is_one_line_and_empty_stdout(w: E2E) -> None:
     r = run(w, "create", "--repo", "local/nope", "--no-bootstrap")
-    assert r.returncode != 0 and r.stdout == ""
-    first_line(r)
+    assert r.returncode == 10 and r.stdout == ""
+    assert first_line(r).group(1) == "not_found"
 
 
 def test_create_usage_error_puts_the_error_line_before_the_usage_block(w: E2E) -> None:
@@ -112,7 +118,11 @@ def test_create_usage_error_puts_the_error_line_before_the_usage_block(w: E2E) -
 def test_create_hostile_name_cannot_add_lines_or_controls_to_the_error_line(w: E2E) -> None:
     r = run(w, "create", "--repo", REPO, "--no-bootstrap", "--name", "a\nb\x1b[2Jc" + "x" * 500)
     assert r.returncode == 2 and r.stdout == ""
-    first_line(r)
+    m = first_line(r)
+    line = r.stderr.split("\n", 1)[0]
+    assert m.group(1) == "usage"
+    assert "a\\nb\\x1b[2Jc" in line  # escaped as text (the message quotes the name), not dropped
+    assert len(line) == ERROR_LINE_MAX and line.endswith("...")  # the long name is cut exactly
 
 
 def test_create_bootstrap_failure_prints_the_kept_worktree_path_and_exits_12(w: E2E) -> None:
@@ -121,6 +131,56 @@ def test_create_bootstrap_failure_prints_the_kept_worktree_path_and_exits_12(w: 
     assert r.returncode == 12, (r.stdout, r.stderr)
     assert re.fullmatch(r"/[^\n]+\n", r.stdout) and Path(r.stdout.strip()).is_dir()
     assert first_line(r).group(1) == "bootstrap_failed"
+
+
+def test_create_env_file_failure_keeps_the_worktree_and_prints_its_path(
+    tmp_path: Path,
+    private_home: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    capsys,  # noqa: ANN001
+) -> None:
+    """In process (an env-file write cannot be made to fail from outside, short of a full disk):
+    the write fails after ``worktree add``, so the worktree is kept, exit 12, its path on stdout
+    in human mode and the error object (not the path) with ``--json``."""
+    cw = CW(tmp_path, private_home).build()
+    (cw.clone / ".env.local").write_text("DB_NAME='maindb'\n")
+    with (cw.clone / ".git" / "info" / "exclude").open("a") as f:
+        f.write(".env.local\n")
+    push_files(cw, {".gitignore": ".env.local\n"})
+    opt_in(cw, declaration={
+        "version": 1,
+        "variables": [{"name": "DB_NAME", "file": ".env.local", "identifier": {}}],
+    })  # fmt: skip
+
+    def boom(*a: Any, **k: Any) -> None:
+        raise OSError(13, "Permission denied")
+
+    monkeypatch.setattr(setupenv, "_create_dest", boom)
+    h = cw.cli(capsys, "create", "--repo", CW_REPO, "--name", "envf", json_out=False)
+    assert h.code == 12, (h.out, h.err)
+    assert re.fullmatch(r"/[^\n]+\n", h.out) and Path(h.out.strip()).is_dir()
+    line = h.err.split("\n", 1)[0]
+    assert line.startswith("wtctl: create_failed: ") and "env files could not be written" in line
+    j = cw.cli(capsys, "create", "--repo", CW_REPO, "--name", "envf2")
+    assert j.code == 12
+    doc = j.json()  # with --json stdout is the object, not the path
+    validate("wtctl/cli/error.json", doc)
+    assert doc["error"]["details"]["stage"] == "env-files"
+
+
+def test_create_post_create_script_failure_keeps_the_worktree_and_prints_its_path(w: E2E) -> None:
+    w.repo_cfg["setup"] = {"declaration": {
+        "version": 1, "scripts": {"post-create": {"run": ["/bin/false"]}},
+    }}  # fmt: skip
+    r = run(w, "create", "--repo", REPO, "--name", "pcf")
+    assert r.returncode == 12, (r.stdout, r.stderr)
+    assert first_line(r).group(1) == "create_failed"
+    assert re.fullmatch(r"/[^\n]+\n", r.stdout) and Path(r.stdout.strip()).is_dir()
+    j = run(w, "create", "--repo", REPO, "--name", "pcf2", as_json=True)
+    assert j.returncode == 12
+    doc = json.loads(j.stdout)
+    validate("wtctl/cli/error.json", doc)
+    assert doc["error"]["details"]["stage"] == "post-create"
 
 
 # -- remove --yes: one test per outcome class and row -----------------------------------------
@@ -140,6 +200,14 @@ def test_removed(w: E2E) -> None:
     rec2 = made(w, "gone2")
     h = run(w, "remove", rec2["id"], "--holder", "h", "--yes")  # human mode
     assert h.returncode == 0 and not Path(rec2["path"]).exists()
+
+
+def test_quiet_does_not_move_the_error_line(w: E2E) -> None:
+    rec = made(w, "q")
+    w.commit("work", Path(rec["path"]))
+    r = run(w, "--quiet", "remove", rec["id"], "--holder", "h", "--yes")
+    assert r.returncode == 20 and r.stdout == ""
+    assert first_line(r).group(3) == "unmerged"
 
 
 def test_dry_run_object_has_no_outcome(w: E2E) -> None:
@@ -246,6 +314,36 @@ def test_force_stays_human_only_and_is_an_error_outcome(w: E2E) -> None:
     rec = made(w, "frc")
     argv = ("remove", rec["id"], "--holder", "h", "--yes", "--force")
     refusal(w, argv, 2, "usage", None, "error")
+
+
+def test_refused_unpushed_at_the_cli(
+    tmp_path: Path,
+    private_home: Path,
+    inproc,
+    capsys,  # noqa: ANN001
+) -> None:
+    """A repo with a remote: the unpushed commit refuses with exit 20, stdout empty, the line
+    ending ``(unpushed)`` first on stderr and, with --json, the class ``refused_unmerged``."""
+    rr = RR(tmp_path, private_home)
+    rr.start(capsys)
+    rr.push_work("a")
+    cfg = rr.config()
+    base = [sys.executable, "-m", "wtctl", "--config", cfg, "--actor", "auto:tester"]
+    for flags in ([], ["--json"]):
+        r = subprocess.run(
+            [*base[:5], *flags, *base[5:], "remove", rr.rid, "--yes"], env=dict(os.environ),
+            stdin=subprocess.DEVNULL, capture_output=True, text=True, timeout=120,
+        )  # fmt: skip
+        assert r.returncode == 20, (r.stdout, r.stderr)
+        line = r.stderr.split("\n", 1)[0]
+        assert line.startswith("wtctl: refused: ") and line.endswith(" (unpushed)"), line
+        if flags:
+            doc = json.loads(r.stdout)
+            validate("wtctl/cli/error.json", doc)
+            assert doc["error"]["outcome"] == "refused_unmerged"
+        else:
+            assert r.stdout == ""
+    assert rr.intact()
 
 
 # -- the classification itself -------------------------------------------------------------------
