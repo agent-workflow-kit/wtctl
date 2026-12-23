@@ -101,10 +101,20 @@ def test_a_second_build_reuses_the_listing(git: Git, repo: Path, counter: Counti
     first = git.build(["status"], git_dir=repo / ".git", work_tree=repo)
     second = git.build(["log"], git_dir=repo / ".git", work_tree=repo)
     assert counter.lists == 1
-    # a status never takes the optional index lock (it must not write the index it reads)
-    assert first.env.pop("GIT_OPTIONAL_LOCKS") == "0"
-    assert "GIT_OPTIONAL_LOCKS" not in second.env
     assert first.env == second.env
+
+
+def test_optional_locks_are_off_only_when_asked_for(git: Git, repo: Path) -> None:
+    """The shared recipe leaves git's own index refresh alone; only a caller that opts in (the
+    create dirty check, which must not write the index it reads) sets GIT_OPTIONAL_LOCKS=0."""
+    kw: dict[str, object] = {"git_dir": repo / ".git", "work_tree": repo}
+    default = git.build(["status"], **kw)  # type: ignore[arg-type]
+    asked = git.build(["status"], optional_locks=False, **kw)  # type: ignore[arg-type]
+    log = git.build(["log"], optional_locks=True, **kw)  # type: ignore[arg-type]
+    assert "GIT_OPTIONAL_LOCKS" not in default.env
+    assert "GIT_OPTIONAL_LOCKS" not in log.env
+    assert asked.env.pop("GIT_OPTIONAL_LOCKS") == "0"
+    assert asked.env == default.env
 
 
 def test_an_edit_between_two_uses_is_observed(

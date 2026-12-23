@@ -4,15 +4,17 @@ warning for uncommitted work in the main checkout."""
 
 from __future__ import annotations
 
+import os
 from pathlib import Path
 from typing import Any
 
 import pytest
 
 from tests.adoptlib import foreign
-from tests.createlib import CW
+from tests.createlib import CW, Spy, cli_spy
 from tests.schemacheck import validate
 from tests.test_no_remote import NR
+from wtctl.gateway import GitResult
 
 DIRTY = "uncommitted"
 
@@ -194,13 +196,30 @@ def test_from_head_with_an_existing_branch_is_refused(w: CW, capsys, monkeypatch
 
 def test_from_head_does_not_change_the_main_checkout(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
     ahead(w)
-    (w.clone / "on-topic.txt").write_text("edited")
+    tracked = w.clone / "on-topic.txt"
+    # stat-dirty without a content change: a status that may refresh the index would rewrite it
+    os.utime(tracked, (1_000_000_000, 1_000_000_000))
     (w.clone / "new.txt").write_text("new")
-    before = (w.g(["status", "--porcelain=v2"]), (w.clone / ".git" / "index").read_bytes())
+    index = w.clone / ".git" / "index"
+    before = index.read_bytes()  # before any status of ours refreshes it
+    stat_before = index.stat().st_mtime_ns
     good(here(w, capsys, monkeypatch, "--from-head"))
-    after = (w.g(["status", "--porcelain=v2"]), (w.clone / ".git" / "index").read_bytes())
-    assert after == before
-    assert (w.clone / "on-topic.txt").read_text() == "edited"
+    assert index.read_bytes() == before
+    assert index.stat().st_mtime_ns == stat_before
+    assert tracked.read_text() == "on-topic" and (w.clone / "new.txt").read_text() == "new"
+
+
+def test_only_the_dirty_check_runs_status_without_optional_locks(w: CW) -> None:
+    ahead(w)
+    envs: list[tuple[str, str | None]] = []
+
+    def watch(sub: str, argv, kw):  # noqa: ANN001, ANN202
+        if sub == "status":
+            envs.append((sub, kw["env"].get("GIT_OPTIONAL_LOCKS")))
+
+    r = cli_spy(w, Spy(before=watch), "--from-head")
+    assert r.code == 0, (r.out, r.err)
+    assert envs and all(v == "0" for _, v in envs)
 
 
 # -- the warning for uncommitted work ------------------------------------------------------------
@@ -259,3 +278,64 @@ def test_a_dirty_main_tree_never_refuses_without_a_remote(nr: NR, monkeypatch) -
     data = good(nr.run("create", "--here", "--from-head"))
     assert len(dirty_warnings(data)) == 1
     nr.no_network()
+
+
+def test_a_dirty_check_that_cannot_be_made_warns(w: CW) -> None:
+    ahead(w)
+    broken: dict[str, GitResult] = {
+        "failed": GitResult(128, b"", b"fatal: boom"),
+        "timed_out": GitResult(-9, b"", b"", timed_out=True),
+        "unparsable": GitResult(0, b"Z bogus\0", b""),
+    }
+    for name, result in broken.items():
+        r = cli_spy(
+            w,
+            Spy(before=lambda sub, argv, kw, result=result: result if sub == "status" else None),
+            "--from-head",
+            "--name",
+            name,
+        )
+        assert r.code == 0, (name, r.out, r.err)
+        warnings = r.json()["warnings"]
+        assert [m for m in warnings if "could not check" in m] != [], (name, warnings)
+        assert not [m for m in warnings if "has uncommitted" in m], name
+
+
+def test_the_dirty_warning_is_not_repeated_after_a_wait_for_the_creator(w: CW) -> None:
+    ahead(w)
+    (w.clone / "wip.txt").write_text("wip")
+    rid = w.plant_creating(branch=None, name="crashed", holder="h1")
+    seen = {"status": 0}
+
+    def free_the_record_on_the_replan(sub: str, argv, kw):  # noqa: ANN001, ANN202
+        if sub == "status":
+            seen["status"] += 1
+            if seen["status"] == 2:
+                w.set_state(rid, "removed")
+
+    r = cli_spy(
+        w, Spy(before=free_the_record_on_the_replan), "--from-head", "--name", "crashed",
+        "--holder", "h1",
+    )  # fmt: skip
+    assert r.code == 0, (r.out, r.err)
+    assert seen["status"] == 2  # the check did run again after the wait
+    assert len(dirty_warnings(r.json())) == 1
+
+
+# -- a HEAD that is a symref outside refs/heads ---------------------------------------------------
+
+
+@pytest.mark.parametrize("target", ["refs/remotes/origin/main", "refs/tags/v1"])
+def test_from_head_on_a_symref_outside_the_branches_is_detached(
+    w: CW,
+    capsys,
+    monkeypatch,
+    target: str,  # noqa: ANN001
+) -> None:
+    head = ahead(w)
+    w.g(["update-ref", target, head])
+    w.g(["symbolic-ref", "HEAD", target])
+    usage(here(w, capsys, monkeypatch, "--from-head"), "--base")
+    nothing_made(w)
+    rec = good(here(w, capsys, monkeypatch, "--from-head", "--base", "main"))["record"]
+    assert (rec["base"], rec["head_at_create"]) == ("refs/heads/main", head)

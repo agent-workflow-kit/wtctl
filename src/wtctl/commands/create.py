@@ -361,8 +361,8 @@ class Creator:
             if base is None:
                 if branch is None:
                     raise UsageError(
-                        "--from-head: HEAD of the main checkout is detached; pass --base "
-                        "<branch> or check out a branch"
+                        "--from-head: HEAD of the main checkout is detached (or not on a local "
+                        "branch); pass --base <branch> or check out a branch"
                     )
                 base = branch
                 worktrees.check_ref_name(self.git, base, what="the checked-out branch")
@@ -370,7 +370,8 @@ class Creator:
         self._warn_if_dirty()
 
     def _read_head(self) -> tuple[str, str | None]:
-        """``(commit, branch)`` of the clone's ``HEAD``; the branch is None when detached."""
+        """``(commit, branch)`` of the clone's ``HEAD``; the branch is None when detached or when
+        ``HEAD`` is a symref outside ``refs/heads/``."""
         common = self.res.common_dir
         sym = self.git.run(
             ["symbolic-ref", "-q", "HEAD"], git_dir=common, cwd=self.res.clone_path, timeout=60
@@ -380,9 +381,9 @@ class Creator:
             raise worktrees.create_failed("cannot read HEAD of the main checkout")
         if sym.returncode == 0:
             ref = sym.stdout.decode("utf-8", "surrogateescape").strip()
-            if not ref.startswith("refs/heads/"):
-                raise worktrees.create_failed(f"HEAD of the main checkout is {ref!r}, not a branch")
-            branch = ref.removeprefix("refs/heads/")
+            if ref.startswith("refs/heads/"):
+                branch = ref.removeprefix("refs/heads/")
+            # else: a symref outside refs/heads (a remote-tracking ref, a tag) counts as detached
         r = self.git.run(
             ["rev-parse", "--verify", "-q", "HEAD^{commit}"],
             git_dir=common,
@@ -415,24 +416,31 @@ class Creator:
             work_tree=clone,
             cwd=clone,
             honor_filters=True,
+            optional_locks=False,
             timeout=60,
         )
-        if r.timed_out or r.returncode != 0:
-            self.warnings.append(
-                "could not check the main checkout for uncommitted changes; the new worktree "
-                "does not contain any"
-            )
-            return
-        try:
-            dirty = bool(parse_status_v2(r.stdout))
-        except PorcelainError:
-            dirty = True
-        if dirty:
-            self.warnings.append(
+        could_not = (
+            "could not check the main checkout for uncommitted changes; the new worktree "
+            "does not contain any"
+        )
+        dirty: bool | None = None
+        if not (r.timed_out or r.returncode != 0):
+            try:
+                dirty = bool(parse_status_v2(r.stdout))
+            except PorcelainError:
+                dirty = None
+        if dirty is None:
+            warning = could_not
+        elif dirty:
+            warning = (
                 f"the main checkout {clone} has uncommitted changes (or untracked files): the "
                 "new worktree is built from a commit and does not contain them; nothing was "
                 "copied"
             )
+        else:
+            return
+        if warning not in self.warnings:  # a replan after waiting for a creator runs this again
+            self.warnings.append(warning)
 
     # -- names (step 7) ----------------------------------------------------------------------
 

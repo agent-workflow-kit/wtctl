@@ -233,7 +233,7 @@ $ wtctl create --here --from-head --base release --json | jq -r '.record | "merg
 merge into refs/heads/release (was 3f9c...)
 ```
 
-`--from-head` is the same as `--ref "$(git rev-parse HEAD)"`. Without `--base` it records the branch the checkout has checked out; on a detached `HEAD` it needs `--base` (exit 2 otherwise). `base_sha` is the tip of the base when create ran, not the start commit (`head_at_create`). Uncommitted and untracked files of the checkout are not in the worktree and nothing is copied; create adds a line to `warnings` when there are any. See [`create`](interface.md#create-from-head).
+`--from-head` is the same as `--ref "$(git rev-parse HEAD)"`. Without `--base` it records the branch the checkout has checked out; on a detached `HEAD` it needs `--base` (exit 2 otherwise). `base_sha` is the tip of the base when create ran, not the start commit (`head_at_create`); with a remote and not in local mode it is the remote's (or the mirror's) tip and need not be an ancestor of the start commit. Uncommitted and untracked files of the checkout are not in the worktree and nothing is copied; create adds a line to `warnings` when there are any (changes inside a submodule are not reported). See [`create`](interface.md#create-from-head).
 
 ## Checklist
 
