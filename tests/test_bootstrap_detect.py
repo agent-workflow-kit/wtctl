@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import os
+import sys
 from pathlib import Path
 
 import pytest
@@ -235,7 +236,7 @@ def test_installer_environment_follows_the_usual_rules(
     npm = installer.parent / "fakebin" / "npm"
     out = w.tmp / "env.json"
     npm.write_text(
-        f'#!/bin/sh\n{os.sys.executable} -c "import os,json;'
+        f'#!/bin/sh\n{sys.executable} -c "import os,json;'
         f"json.dump(dict(os.environ), open('{out}','w'))\"\n"
     )
     w.repo_cfg["bootstrap"] = {"detect": True, "env": {"FROM_CFG": "1"}}
