@@ -145,9 +145,9 @@ def test_create_commit_merge_remove_with_the_refusals_a_hook_must_expect(w: E2E)
     assert w.git("rev-parse", "--abbrev-ref", "HEAD", cwd=wt) == "wt/feat"
     work = w.commit("work", wt)
 
-    # unmerged commit: refused as unpushed, naming the commit; pushing is not a thing here
+    # unmerged commit: refused as unmerged, naming the commit; pushing is not a thing here
     err = w.refused(20, "remove", rec["id"], "--holder", "hook-1", "--yes")
-    assert err["reason"] == "unpushed" and wt.is_dir()
+    assert err["reason"] == "unmerged" and wt.is_dir()
     assert failed_checks(err)["unpushed_head"]["details"][0]["sha"] == work
 
     # --force is human-only
@@ -220,7 +220,7 @@ def test_stacked_base_is_refused_once_the_parent_branch_is_gone(w: E2E) -> None:
     w.git("branch", "-q", "-D", "parent")
 
     err = w.refused(20, "remove", rec["id"], "--yes")
-    assert err["reason"] == "unpushed"
+    assert err["reason"] == "unmerged"
     assert failed_checks(err)["unpushed_head"]["details"] == [
         {"sha": sha, "detail": "base_unavailable", "base": "refs/heads/parent",
          "base_problem": "missing"}
@@ -235,7 +235,7 @@ def test_abandoned_commit_is_refused_and_a_tag_clears_it(w: E2E) -> None:
     w.git("checkout", "-q", "--detach", "main", cwd=wt)  # leave the commit behind
 
     err = w.refused(20, "remove", rec["id"], "--yes")
-    assert err["reason"] == "unpushed"
+    assert err["reason"] == "unmerged"
     details = failed_checks(err)["unpushed_branches"]["details"]
     assert {"branch": None, "sha": lost, "detail": "not_reachable"} in details
     assert "tag" in err["message"] and wt.is_dir()

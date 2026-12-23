@@ -530,6 +530,8 @@ class Status:
     def result(self) -> dict[str, Any]:
         r = self.record
         would, reason = self.verdict()
+        if reason == "unpushed" and self.local_mode:
+            reason = "unmerged"  # local mode: containment in the base, never "pushed"
         ordered = {k: self.checks[k] for k in ORDER if k in self.checks}
         out = {
             "id": r["id"],
