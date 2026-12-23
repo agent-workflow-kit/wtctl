@@ -5,6 +5,7 @@ from __future__ import annotations
 
 import os
 import shutil
+import tempfile
 from collections.abc import Iterator
 from pathlib import Path
 
@@ -24,9 +25,22 @@ def fast(monkeypatch: pytest.MonkeyPatch) -> None:
 
 
 @pytest.fixture
-def w(tmp_path: Path, private_home: Path) -> RC:
-    world = RC(tmp_path, private_home).build()
-    if os.stat("/dev/shm").st_dev == os.stat(tmp_path).st_dev:
+def short_root() -> Iterator[Path]:
+    """A world root with a short path. reconcile caps the positions in the `last_error` note at 120
+    characters, cutting the path from its end, so a long pytest basetemp (xdist's `popen-gwN`, a
+    three-digit `pytest-N`, a long user name, PYTEST_DEBUG_TEMPROOT or TMPDIR) would cut
+    `post-commit` out of the message these tests assert on. `/tmp` is used when it exists."""
+    root = Path(tempfile.mkdtemp(prefix="rcu-", dir="/tmp" if os.path.isdir("/tmp") else None))
+    try:
+        yield root
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
+@pytest.fixture
+def w(short_root: Path, private_home: Path) -> RC:
+    world = RC(short_root, private_home).build()
+    if os.stat("/dev/shm").st_dev == os.stat(short_root).st_dev:
         pytest.skip("/dev/shm shares the device")
     return world
 
