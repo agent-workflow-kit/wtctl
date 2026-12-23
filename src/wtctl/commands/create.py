@@ -36,6 +36,7 @@ from .. import (
 )
 from .. import labels as labelmod
 from .. import sparse as sparsemod
+from ..config import BootstrapStep
 from ..context import Context, Result
 from ..errors import UsageError, WtctlError, bootstrap_failed_details
 from ..gitsetup import open_git, with_filters
@@ -1622,7 +1623,12 @@ class Creator:
     # -- activation and output (step 14 to 16) ----------------------------------------------
 
     def _bootstrap(
-        self, record: Record, plan: Plan, rlease: Lease, run_the_steps: bool
+        self,
+        record: Record,
+        plan: Plan,
+        rlease: Lease,
+        run_the_steps: bool,
+        steps: list[BootstrapStep] | None = None,
     ) -> bootstrapper.Outcome:
         """Create order step 14: bootstrap steps 1 to 5 under the record lease, stored in one
         transaction. A failure of wtctl itself (not of a step) keeps the `creating` record and
@@ -1642,6 +1648,7 @@ class Creator:
                 on_tick=bootstrapper.lease_ticker(rlease),
                 setup_values=(self.state.reservation(record["id"]) or {}).get("values", []),
                 after_steps=self._post_create_script(record, rlease),
+                steps=steps,
             )
             if rlease.lost:
                 raise WtctlError(
@@ -1881,6 +1888,7 @@ class Creator:
         run_the_steps = bool(
             self.settings.bootstrap.steps and self.settings.bootstrap.auto and not o.no_bootstrap
         )
+        detected: list[BootstrapStep] | None = None  # read once here, handed to the run
         if (
             self.settings.bootstrap.detect
             and not self.settings.bootstrap.steps
@@ -1891,7 +1899,12 @@ class Creator:
             files = bootdetect.read_root_files(
                 self.wgit, "HEAD", git_dir=cur["admin_dir"], work_tree=cur["path"]
             )
-            run_the_steps = bool(bootdetect.detect(files or set()))
+            if files is None:
+                self.warnings.append(
+                    "bootstrap.detect: the lockfiles of the worktree could not be read"
+                )
+            detected, _ = bootdetect.effective_steps([], True, files)
+            run_the_steps = bool(detected)
         self._check_setup_start(record, plan, rlease)
         env_failure = self._write_setup_env(record, rlease)
         outcome: bootstrapper.Outcome | None = None
@@ -1899,7 +1912,7 @@ class Creator:
         if env_failure is None and (
             o.copy_env or run_the_steps or self._will_run_post_create(record)
         ):
-            outcome = self._bootstrap(record, plan, rlease, run_the_steps)
+            outcome = self._bootstrap(record, plan, rlease, run_the_steps, detected)
         baseline = self._baseline(record, plan, rlease)
         try:
             active = self.state.transition(
@@ -2107,6 +2120,8 @@ class Creator:
         out: list[dict[str, Any]] = []
         for st in steps:
             row: dict[str, Any] = {"argv": list(st.argv), "timeout": st.timeout}
+            if st.sh:
+                row["sh"] = True
             if id(st) in lock:
                 row.update(source="detect", lockfile=lock[id(st)])
             else:

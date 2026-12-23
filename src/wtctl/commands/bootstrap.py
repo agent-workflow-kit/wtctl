@@ -87,14 +87,17 @@ def run(ctx: Context) -> Result:
                 raise WtctlError(
                     "busy", f"the lease on {record['id']} was lost during bootstrap; nothing stored"
                 )
-            record = state.record_bootstrap(
-                record["id"],
-                expected=BOOTSTRAPPABLE,
-                state=outcome.state,
-                steps=outcome.steps,
-                paths=outcome.paths,
-                nested=outcome.nested,
-            )
+            if not outcome.nothing_to_run or outcome.paths or outcome.nested:
+                # bootstrap.detect found no lockfile: no step ran, so the recorded state and the
+                # steps of the last run stay (only paths of this run, e.g. --copy-env, are stored)
+                record = state.record_bootstrap(
+                    record["id"],
+                    expected=BOOTSTRAPPABLE,
+                    state=record["bootstrap_state"] if outcome.nothing_to_run else outcome.state,
+                    steps=outcome.steps,
+                    paths=outcome.paths,
+                    nested=outcome.nested,
+                )
         except fsafe.FsafeError as exc:
             raise WtctlError(
                 "refused",

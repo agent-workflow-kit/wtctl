@@ -14,12 +14,15 @@ followed.
 from __future__ import annotations
 
 import dataclasses
+import os
+import tempfile
 from collections.abc import Sequence
 from typing import Any
 
 from .config import BootstrapStep
 
 DEFAULT_TIMEOUT = 600
+MAX_TREE_BYTES = 8 * 1024 * 1024  # a root listing past this is not read (treated as unreadable)
 
 
 @dataclasses.dataclass(frozen=True)
@@ -83,11 +86,21 @@ def detect(files: set[str]) -> list[Detected]:
 
 
 def read_root_files(git: Any, treeish: str, **git_kwargs: Any) -> set[str] | None:
-    """The regular files at the root of ``treeish``; None when git cannot read it."""
-    res = git.run(["ls-tree", "-z", treeish, "--"], timeout=60, **git_kwargs)
-    if res.timed_out or res.returncode != 0:
-        return None
-    return parse_root_files(res.stdout)
+    """The regular files at the root of ``treeish``; None when git cannot read it (it fails, times
+    out or lists more than ``MAX_TREE_BYTES``)."""
+    with tempfile.TemporaryDirectory(prefix="wtctl-lstree-") as scratch:
+        out = os.path.join(scratch, "tree")
+        res = git.run(
+            ["ls-tree", "-z", treeish, "--"],
+            timeout=60,
+            stdout_path=out,
+            max_stdout_bytes=MAX_TREE_BYTES,
+            **git_kwargs,
+        )
+        if res.timed_out or res.output_limit or res.returncode != 0:
+            return None
+        with open(out, "rb") as f:
+            return parse_root_files(f.read(MAX_TREE_BYTES + 1))
 
 
 def effective_steps(

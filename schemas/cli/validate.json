@@ -107,6 +107,10 @@
                     "timeout": {
                       "type": "integer",
                       "minimum": 1
+                    },
+                    "sh": {
+                      "type": "boolean",
+                      "description": "Only when true: argv is one command line run by sh (bootstrap.steps[].sh)."
                     }
                   },
                   "additionalProperties": false,

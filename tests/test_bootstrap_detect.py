@@ -4,7 +4,9 @@ from __future__ import annotations
 
 import json
 import os
+import subprocess
 import sys
+from collections.abc import Iterator
 from pathlib import Path
 
 import pytest
@@ -15,6 +17,7 @@ from tests.test_bootstrap_create import failed, pystep
 from tests.test_create import ok
 from wtctl import bootdetect
 from wtctl.config import BootstrapStep
+from wtctl.gateway import GitResult
 
 # (lockfile, argv) exactly as documented in docs/interface.md, Bootstrap detection.
 TABLE = [
@@ -89,6 +92,35 @@ def test_explicit_steps_win_and_detection_adds_nothing() -> None:
 @pytest.fixture
 def w(tmp_path: Path, private_home: Path) -> CW:
     return CW(tmp_path, private_home).build()
+
+
+MANAGERS = ("pnpm", "npm", "uv", "poetry", "cargo", "go", "yarn", "pip", "bundle")
+
+
+@pytest.fixture(autouse=True)
+def no_real_package_manager(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> Iterator[Path]:
+    """Guard: every package manager name resolves, by default, to a stub that records the call
+    and fails. A test that runs one must put its own fakes first on PATH (``installer``); a test
+    that reaches a stub fails at teardown, so a real manager can never run from here."""
+    guard = tmp_path / "guardbin"
+    guard.mkdir()
+    hits = tmp_path / "guard-hits"
+    for name in MANAGERS:
+        f = guard / name
+        f.write_text(f'#!/bin/sh\necho "{name} $*" >> "{hits}"\nexit 97\n')
+        f.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{guard}:{os.environ['PATH']}")
+    yield hits
+    assert not hits.exists(), f"a test ran a package manager: {hits.read_text()}"
+
+
+def test_the_guard_catches_an_unfaked_package_manager(
+    no_real_package_manager: Path, tmp_path: Path
+) -> None:
+    r = subprocess.run(["npm", "ci"], capture_output=True, check=False, timeout=15)  # noqa: S603, S607
+    assert r.returncode == 97
+    assert no_real_package_manager.read_text() == "npm ci\n"
+    no_real_package_manager.unlink()  # expected here: keep the teardown assertion quiet
 
 
 @pytest.fixture
@@ -372,3 +404,89 @@ def test_the_human_rerun_uses_detection_too(w: CW, capsys, installer: Path) -> N
     r = w.cli(capsys, "bootstrap", rec["id"], human=True)
     assert r.code == 0, (r.out, r.err)
     assert lines(installer) == ["uv sync --frozen"]
+
+
+def test_a_rerun_with_nothing_detected_changes_no_state(w: CW, capsys, installer: Path) -> None:  # noqa: ANN001
+    w.repo_cfg["bootstrap"] = {"detect": True}
+    rec = ok(w.create(capsys))["record"]  # no lockfile: state none
+    r = w.cli(capsys, "bootstrap", rec["id"], human=True)
+    assert r.code == 0, (r.out, r.err)
+    data = r.json()
+    assert data["bootstrap"]["state"] == "none" and data["bootstrap"]["steps"] == []
+    assert any("no lockfile detected" in x for x in data["warnings"])
+    assert w.records()[0]["bootstrap_state"] == "none"
+    assert lines(installer) == []
+
+
+def test_create_reads_the_lockfiles_once_and_runs_what_it_read(
+    w: CW,
+    capsys,  # noqa: ANN001
+    installer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    push_files(w, {"uv.lock": "x"})
+    w.repo_cfg["bootstrap"] = {"detect": True}
+    real = bootdetect.read_root_files
+    calls: list[str] = []
+
+    def spy(git, treeish, **kw):  # noqa: ANN001, ANN003, ANN202
+        calls.append(treeish)
+        return real(git, treeish, **kw)
+
+    monkeypatch.setattr(bootdetect, "read_root_files", spy)
+    data = ok(w.create(capsys))
+    assert calls == ["HEAD"]
+    assert [s["argv"] for s in data["bootstrap"]["steps"]] == [["uv", "sync", "--frozen"]]
+
+
+def test_unreadable_lockfiles_warn_and_run_nothing(
+    w: CW,
+    capsys,  # noqa: ANN001
+    installer: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    push_files(w, {"uv.lock": "x"})
+    w.repo_cfg["bootstrap"] = {"detect": True}
+    monkeypatch.setattr(bootdetect, "read_root_files", lambda *a, **k: None)
+    data = ok(w.create(capsys))
+    assert data["bootstrap"]["state"] == "none"
+    assert "bootstrap.detect: the lockfiles of the worktree could not be read" in data["warnings"]
+    assert lines(installer) == []
+
+
+class FakeGit:
+    def __init__(self, result: GitResult, content: bytes = b"") -> None:
+        self.result, self.content, self.kw = result, content, {}
+
+    def run(self, args, **kw):  # noqa: ANN001, ANN003, ANN201
+        self.kw = kw
+        Path(kw["stdout_path"]).write_bytes(self.content)
+        return self.result
+
+
+def test_the_tree_listing_is_capped_and_over_the_cap_is_unreadable() -> None:
+    good = FakeGit(GitResult(0, b"", b""), tree(("100644", "blob", "uv.lock")))
+    assert bootdetect.read_root_files(good, "HEAD") == {"uv.lock"}
+    assert good.kw["max_stdout_bytes"] == bootdetect.MAX_TREE_BYTES
+    over = FakeGit(GitResult(-9, b"", b"", output_limit=True), tree(("100644", "blob", "uv.lock")))
+    assert bootdetect.read_root_files(over, "HEAD") is None
+    assert bootdetect.read_root_files(FakeGit(GitResult(128, b"", b"")), "HEAD") is None
+    assert (
+        bootdetect.read_root_files(FakeGit(GitResult(0, b"", b"", timed_out=True)), "HEAD") is None
+    )
+
+
+def test_planned_steps_and_validate_show_sh_only_when_true(w: CW, capsys, tmp_path: Path) -> None:  # noqa: ANN001
+    w.repo_cfg["bootstrap"] = {
+        "detect": True,
+        "steps": [{"argv": ["make deps && make"], "sh": True}, {"argv": ["make"]}],
+    }
+    planned = ok(w.create(capsys, "--dry-run"))["bootstrap"]["planned_steps"]
+    validate("wtctl/cli/create.json", ok(w.create(capsys, "--dry-run")))
+    assert planned[0]["sh"] is True and "sh" not in planned[1]
+    data = _validate(
+        capsys, tmp_path, {"h/o/r": {"bootstrap": {"detect": True, "steps": [
+            {"argv": ["a && b"], "sh": True}, {"argv": ["c"]}]}}}
+    )  # fmt: skip
+    (entry,) = data["checks"]["bootstrap_detect"]
+    assert entry["steps"][0]["sh"] is True and "sh" not in entry["steps"][1]

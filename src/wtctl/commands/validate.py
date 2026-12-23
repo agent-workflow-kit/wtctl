@@ -212,7 +212,10 @@ def _check_bootstrap_detect(
             entry["mode"] = "auto_off"
         elif boot.steps:
             entry["mode"] = "explicit_steps"
-            entry["steps"] = [{"argv": list(st.argv), "timeout": st.timeout} for st in boot.steps]
+            entry["steps"] = [
+                {"argv": list(st.argv), "timeout": st.timeout, **({"sh": True} if st.sh else {})}
+                for st in boot.steps
+            ]
             warnings.append(
                 {
                     "code": "bootstrap_detect_ignored",

@@ -548,6 +548,10 @@
               "lockfile": {
                 "type": "string",
                 "description": "The lockfile that selected a detect step."
+              },
+              "sh": {
+                "type": "boolean",
+                "description": "Only when true: argv is one command line run by sh (bootstrap.steps[].sh)."
               }
             },
             "additionalProperties": false,
