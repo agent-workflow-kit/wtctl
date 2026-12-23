@@ -18,9 +18,15 @@ from pathlib import Path
 
 import pytest
 
-from tests.test_local_e2e import E2E, w  # noqa: F401  (the fixture and its world)
+from tests.test_local_e2e import E2E
 
 pytestmark = pytest.mark.skipif(not sys.platform.startswith("linux"), reason="/proc scanner")
+
+
+@pytest.fixture
+def w(tmp_path: Path, private_home: Path) -> E2E:
+    return E2E(tmp_path, private_home)
+
 
 SCRIPT = 'echo up > "$1"; read _'
 
@@ -66,7 +72,7 @@ def hold(w: E2E, holders: list[Holder], cwd: Path, name: str = "holder") -> Hold
 
 
 def test_without_wait_idle_remove_refuses_in_use_and_names_the_process(
-    w: E2E, holders: list[Holder]  # noqa: F811
+    w: E2E, holders: list[Holder]
 ) -> None:
     rec = w.made("--name", "busy")
     wt = Path(rec["path"])
@@ -80,7 +86,7 @@ def test_without_wait_idle_remove_refuses_in_use_and_names_the_process(
 
 
 def test_wait_idle_clears_when_the_process_exits_within_the_wait(
-    w: E2E, holders: list[Holder]  # noqa: F811
+    w: E2E, holders: list[Holder]
 ) -> None:
     rec = w.made("--name", "clears")
     wt = Path(rec["path"])
@@ -95,7 +101,7 @@ def test_wait_idle_clears_when_the_process_exits_within_the_wait(
 
 
 def test_wait_idle_is_bounded_and_still_refuses_after_it_elapses(
-    w: E2E, holders: list[Holder]  # noqa: F811
+    w: E2E, holders: list[Holder]
 ) -> None:
     rec = w.made("--name", "bounded")
     wt = Path(rec["path"])
@@ -110,7 +116,7 @@ def test_wait_idle_is_bounded_and_still_refuses_after_it_elapses(
 
 
 def test_process_text_is_untrusted_and_output_stays_parseable(
-    w: E2E, holders: list[Holder]  # noqa: F811
+    w: E2E, holders: list[Holder]
 ) -> None:
     rec = w.made("--name", "odd")
     wt = Path(rec["path"])
