@@ -26,6 +26,7 @@ from pydantic import (
     BaseModel,
     ConfigDict,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -314,6 +315,7 @@ class Config(_Model):
     mask_env: list[EnvName] = Field(default_factory=list)
     repos: dict[RepoId, RepoConfig] = Field(default_factory=dict)
     hooks: Hooks = Field(default_factory=Hooks)
+    _lease_wait_flag: int | None = PrivateAttr(default=None)
 
     @property
     def effective_worktree_root(self) -> str:
@@ -336,8 +338,22 @@ class Config(_Model):
         return parse_duration(self.clone_timeout)
 
     @property
-    def lease_wait_s(self) -> int:
+    def declared_lease_wait_s(self) -> int:
+        """``lease_wait`` as configured (file, drop-ins, ``WTCTL_LEASE_WAIT``); the per-call flag
+        never changes it. Rules about what a lease holder may run (the ``pre-create`` timeout)
+        use it."""
         return parse_duration(self.lease_wait)
+
+    @property
+    def lease_wait_s(self) -> int:
+        """How long this call waits for a held lease: ``--lease-wait`` when given, else the
+        configured value."""
+        flag = self._lease_wait_flag
+        return flag if flag is not None else self.declared_lease_wait_s
+
+    def set_lease_wait_flag(self, seconds: int | None) -> None:
+        """Apply the global ``--lease-wait`` (flag > environment > config > default)."""
+        self._lease_wait_flag = seconds
 
     @property
     def token_envs(self) -> list[str]:
