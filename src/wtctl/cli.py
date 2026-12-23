@@ -11,6 +11,7 @@ from typing import NoReturn, TextIO
 
 from . import __version__, gateway
 from .actor import ActorError, parse_actor, resolve_actor
+from .config import MAX_LEASE_WAIT_S
 from .context import Context, Result, Runtime
 from .duration import parse_duration
 from .errors import UsageError, WtctlError, remove_outcome
@@ -32,7 +33,6 @@ def _actor_arg(value: str) -> str:
     return value
 
 
-MAX_LEASE_WAIT_S = 52 * 604800  # `--lease-wait` accepts at most 52w
 
 
 def _lease_wait_arg(value: str) -> int:

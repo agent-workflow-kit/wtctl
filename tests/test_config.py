@@ -1069,3 +1069,69 @@ def test_no_remote_errors_name_what_is_wrong(
     message = invalid(path).message
     assert f"repos.{repo_id}.remote: null" in message
     assert needle in message
+
+
+# ---------------------------------------------------------------- lease_wait cap (#200)
+
+LEASE_WAIT_BAD = [
+    "53w",
+    "365d",
+    "31449601s",
+    "99999999999w",
+    "9" * 5000 + "w",  # past Python's int-digit limit
+    "0s",
+    "-5s",
+    "10",
+    "1.5m",
+    "inf",
+    "nan",
+    "1e9s",
+    "",
+    "1s\n",
+]
+
+
+@pytest.mark.parametrize("value", ["52w", "364d", "31449600s", "10m", "1s"])
+def test_lease_wait_at_or_under_52w_loads(home: Path, value: str) -> None:
+    assert load_config(cfg_file(home, f"lease_wait: {value}\n")).lease_wait == value
+
+
+@pytest.mark.parametrize("value", LEASE_WAIT_BAD)
+def test_config_lease_wait_out_of_range_is_config_invalid(home: Path, value: str) -> None:
+    path = cfg_file(home, f"lease_wait: {json.dumps(value)}\n")  # JSON strings are YAML
+    message = invalid(path).message
+    assert "lease_wait" in message
+
+
+@pytest.mark.parametrize("raw", ["true", "false", "0", "1e999", ".inf", ".nan", "-1", "null", "[]"])
+def test_config_lease_wait_non_string_is_config_invalid(home: Path, raw: str) -> None:
+    assert "lease_wait" in invalid(cfg_file(home, f"lease_wait: {raw}\n")).message
+
+
+@pytest.mark.parametrize("value", LEASE_WAIT_BAD)
+def test_env_lease_wait_out_of_range_is_config_invalid(
+    home: Path, monkeypatch: pytest.MonkeyPatch, value: str
+) -> None:
+    monkeypatch.setenv("WTCTL_LEASE_WAIT", value)
+    assert "WTCTL_LEASE_WAIT" in invalid(None).message
+
+
+def test_env_lease_wait_valid_beats_config(home: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.setenv("WTCTL_LEASE_WAIT", "52w")
+    cfg = load_config(cfg_file(home, "lease_wait: 5m\n"))
+    assert cfg.lease_wait_s == 52 * 604800
+
+
+def test_dropin_lease_wait_over_cap_is_named(home: Path) -> None:
+    main = cfg_file(home, "lease_wait: 5m\n")
+    write(Path(main).parent / "config.d" / "10-x.yaml", "lease_wait: 53w\n")
+    assert "10-x.yaml" in invalid(main).message
+
+
+def test_over_cap_env_is_rejected_even_when_the_flag_would_override(
+    home: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """The flag wins at runtime, but a bad lower-precedence value is still an error."""
+    monkeypatch.setenv("WTCTL_LEASE_WAIT", "99999999999w")
+    invalid(None)
+
