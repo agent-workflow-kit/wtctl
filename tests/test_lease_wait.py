@@ -98,7 +98,9 @@ def test_the_flag_never_steals_a_live_lease(w: E2E, holders: Any) -> None:
         timed(w, "remove", rec["id"], "--yes", "--lease-wait", "1s")
     db = sqlite3.connect(w.home / ".local" / "state" / "wtctl" / "state.db", timeout=10)
     try:
-        row = db.execute("SELECT pid FROM leases WHERE name = ?", (f"record:{rec['id']}",)).fetchone()
+        row = db.execute(
+            "SELECT pid FROM leases WHERE name = ?", (f"record:{rec['id']}",)
+        ).fetchone()
     finally:
         db.close()
     assert row == (pid,) and Path(rec["path"]).is_dir()
@@ -150,7 +152,9 @@ def test_env_beats_config_without_the_flag(w: E2E, holders: Any) -> None:
     assert took < 30
 
 
-@pytest.mark.parametrize("bad", ["0s", "10", "-5s", "1x", "1.5m", "", "53w", "99999999999w", "1s\n"])
+@pytest.mark.parametrize(
+    "bad", ["0s", "10", "-5s", "1x", "1.5m", "", "53w", "99999999999w", "1s\n"]
+)
 def test_a_bad_duration_is_a_usage_error(w: E2E, bad: str) -> None:
     err = w.refused(2, "list", "--lease-wait", bad)
     assert err["code"] == "usage"

@@ -9,6 +9,7 @@ from . import labels as labelmod
 from .context import Context, Result
 from .state import record_lease
 
+
 def lease_wait(ctx: Context) -> float:
     """Seconds to wait for a held lease (``--lease-wait``, else the configured ``lease_wait``)."""
     return float(ctx.config.lease_wait_s)

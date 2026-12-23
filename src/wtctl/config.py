@@ -25,8 +25,8 @@ from pydantic import (
     AfterValidator,
     BaseModel,
     ConfigDict,
-    PrivateAttr,
     Field,
+    PrivateAttr,
     StrictBool,
     StrictInt,
     StrictStr,
@@ -335,7 +335,8 @@ class Config(_Model):
     @property
     def declared_lease_wait_s(self) -> int:
         """``lease_wait`` as configured (file, drop-ins, ``WTCTL_LEASE_WAIT``); the per-call flag
-        never changes it. Rules about what a lease holder may run (``pre-create`` timeout) use it."""
+        never changes it. Rules about what a lease holder may run (the ``pre-create`` timeout)
+        use it."""
         return parse_duration(self.lease_wait)
 
     @property
