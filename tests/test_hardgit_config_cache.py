@@ -101,6 +101,9 @@ def test_a_second_build_reuses_the_listing(git: Git, repo: Path, counter: Counti
     first = git.build(["status"], git_dir=repo / ".git", work_tree=repo)
     second = git.build(["log"], git_dir=repo / ".git", work_tree=repo)
     assert counter.lists == 1
+    # a status never takes the optional index lock (it must not write the index it reads)
+    assert first.env.pop("GIT_OPTIONAL_LOCKS") == "0"
+    assert "GIT_OPTIONAL_LOCKS" not in second.env
     assert first.env == second.env
 
 

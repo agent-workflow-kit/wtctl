@@ -169,7 +169,7 @@ def test_from_head_from_a_recorded_worktree_stays_exit_2(w: CW, capsys, monkeypa
     assert len(w.records()) == 1
 
 
-def test_from_head_reads_the_clone_not_a_foreign_linked_worktree(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
+def test_from_head_reads_the_clone_not_a_foreign_worktree(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
     head = ahead(w)  # the clone is on topic
     f = foreign(w)  # a foreign worktree, on its own branch
     w.commit("elsewhere", f)
@@ -185,7 +185,7 @@ def test_from_head_on_an_unborn_branch(w: CW, capsys, monkeypatch) -> None:  # n
     nothing_made(w)
 
 
-def test_from_head_with_an_existing_branch_is_refused_as_with_ref(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
+def test_from_head_with_an_existing_branch_is_refused(w: CW, capsys, monkeypatch) -> None:  # noqa: ANN001
     ahead(w)
     r = here(w, capsys, monkeypatch, "--from-head", "--branch", "local-b")
     assert r.code == 20 and "branch_exists" in r.out
