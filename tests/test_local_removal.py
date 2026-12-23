@@ -330,6 +330,9 @@ def test_a_deleted_base_refuses_and_a_forced_removal_keeps_the_branch(w: NR) -> 
     w.g(["branch", "-D", "stack"], w.solo)  # the parent was merged and its branch deleted
     err = refused(w, remove(w, rec["id"]))
     base_unavailable(err, "missing", "refs/heads/stack", head)  # no fallback to the configured one
+    # the cause is in the details, not the reason; the message is the generic one naming the base
+    assert err["message"].startswith(f"{rec['id']} has commits that are not merged into ")
+    assert "refs/heads/stack" in err["message"] and "squash or rebase merge" in err["message"]
     assert intact(w, rec)
     forced = remove(w, rec["id"], "--force", human=True)
     assert forced.code == 0, (forced.out, forced.err)
@@ -363,6 +366,7 @@ def test_a_base_with_neither_a_record_nor_a_config_is_unset(w: NR) -> None:
     set_base(w, rec["id"], None)  # an `existing` branch records none
     err = refused(w, remove(w, rec["id"]))
     base_unavailable(err, "unset", None, head)
+    assert "not merged into the local base;" in err["message"]  # no base ref: the generic name
     assert intact(w, rec)
     w.repo_cfg["base"] = "main"  # setting the base in the config is the way out
     assert remove(w, rec["id"]).code == 0
@@ -475,6 +479,9 @@ def test_a_commit_made_on_a_detached_head_and_then_left_refuses(w: NR) -> None:
         {"branch": None, "sha": lost, "detail": "not_reachable"}
     ]
     assert "tag" in err["message"] and "rescue branch" in err["message"]
+    assert "not merged into refs/heads/main" in err["message"]
+    assert "tag the reported sha or merge it into the base" in err["message"]
+    assert "squash or rebase merge" in err["message"]
     assert intact(w, rec)
     # a rescue branch does not clear it: the side-branch check now needs it contained
     w.g(["branch", "rescue", lost], w.solo)
@@ -649,6 +656,8 @@ def test_a_base_reset_between_the_checks_and_the_deletion_refuses(w: NR) -> None
     hook_git(w, ["-C", str(w.solo), "update-ref", "refs/heads/main", before])  # step 8
     err = refused(w, remove(w, rec["id"]))
     assert details(err, "unpushed_head")[0]["detail"] == "not_reachable"
+    assert "is no longer merged into refs/heads/main" in err["message"]  # step 9's own text
+    assert "not pushed" not in err["message"]
     assert intact(w, rec) and has_branch(w, rec)
     assert w.g(["rev-parse", "main"], w.solo) == before
 
@@ -757,6 +766,15 @@ def test_a_rerun_after_a_partial_completes_under_force(w: NR) -> None:
     assert not Path(rec["admin_dir"]).exists()
 
 
+def test_a_rerun_on_a_partial_record_refuses_unmerged_with_the_admin_entry_text(w: NR) -> None:
+    rec, work = partial_after_a_base_reset(w)
+    err = refused(w, remove(w, rec["id"], human=True))
+    assert f"holds {work}" in err["message"]
+    assert "neither merged into the local base nor kept by a branch" in err["message"]
+    assert "not pushed" not in err["message"]
+    assert Path(rec["admin_dir"]).is_dir()
+
+
 def test_abandoned_commits_are_checked_again_before_the_admin_entry_is_deleted(w: NR) -> None:
     rec = w.made("--name", "one", "--detach")
     tree = wt_of(rec)
@@ -778,6 +796,7 @@ def test_abandoned_commits_are_checked_again_before_the_admin_entry_is_deleted(w
     assert Path(rec["admin_dir"]).is_dir() and err["details"]["remaining"] == [rec["admin_dir"]]
     row = w.rows("SELECT state, last_error FROM records WHERE id = ?", rec["id"])[0]
     assert row["state"] == "partial" and "secure" in row["last_error"]
+    assert "no longer contained in it or kept by a reference" in row["last_error"]
 
 
 def test_the_branch_deletion_verifies_the_base_and_retries_when_it_only_advanced(w: NR) -> None:
@@ -983,3 +1002,14 @@ def test_an_unplaced_record_deletes_its_branch_only_when_the_base_contains_it(
     assert r.json()["error"]["code"] == "partial", (r.out, r.err)  # the directory is left
     assert t.admin_entries() == []
     assert (ref in t.refs()) is base_gone
+
+
+def test_the_local_mode_refusal_validates_against_the_error_and_status_schemas(w: NR) -> None:
+    rec = w.made("--name", "one")
+    w.commit("w1", wt_of(rec))
+    r = remove(w, rec["id"])
+    err = refused(w, r)
+    validate("wtctl/cli/error.json", r.json())
+    assert err["checks"]["unpushed_head"]["status"] == "fail"
+    data = status(w, rec["id"])  # validated against status.json by the helper
+    assert data["would_remove"] is False and data["reason"] == "unmerged"
