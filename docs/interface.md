@@ -1137,6 +1137,53 @@ How a hook, a script or an agent with no terminal drives `create` and `remove`. 
   In local mode a successful `remove`, `remove --dry-run` and `status` also carry `ignored_deletions`: ignored files are deleted without a refusal, so a caller that cares about them reads the list from `status` first.
 - **A hook sequence.** `create --holder H --name N` ... work ... merge with `git merge` in the clone ... `remove <id> --holder H --yes`; on exit 20 `unpushed` (`unmerged` in a local-mode repo) do not retry in a loop: for `unmerged` merge with git (fast-forward or merge commit) and retry once, or report the commit and stop.
 
+<a id="hook-contract"></a>
+
+## Hook contract
+
+What a caller with no terminal (a worktree hook of an agent tool, a script, cron) may rely on for `create` and `remove --yes`, without parsing the exit table, `error.reason` or `checks` itself. It maps what the commands above already do; it adds no exit code, no refusal reason and relaxes no refusal (`--force` stays [human-only](#audit-and-log), and `in_use` is never overridable).
+
+### The error line on stderr
+
+Every failure of every command (every non-zero exit, in human mode and with `--json`) writes **first** on stderr one line:
+
+```text
+wtctl: <code>: <message> (<reason>)
+```
+
+`<code>` is the `error.code`; `<message>` is the error's `message`, escaped; ` (<reason>)` is present only for exit 20 and is the refusal `reason`. The line is one line (control, C1, line-separator and bidi characters in the message are escaped as `\xNN` / `\uNNNN`, so a name or a path taken from the repository cannot add lines or move the cursor), and at most 256 characters including the prefix: a longer message is cut with a trailing `...`, never the code or the reason. Anything longer (a usage block, a `--verbose` trace) comes after it, so `head -n 1` of stderr is the line and a caller needs nothing else for a log message. `--quiet` does not suppress it. The line replaces the `wtctl: error: <message> (<reason>)` line of earlier releases (same message and reason text, `error` replaced by the code); the message wording is not part of the contract, the prefix, the code and the reason are.
+
+### `create`
+
+| | stdout | stderr | exit |
+|---|---|---|---|
+| success | exactly one line: the absolute path of the worktree (also when `warnings` exist: they and the summary go to stderr) | summary and warnings | 0 |
+| failure | empty | the error line first | non-zero (the codes of [`create`](#create)) |
+| failure with the worktree kept (`bootstrap_failed`, or `create_failed` for a failed env-file write or `post-create` script) | the path of the kept worktree, one line | the error line first | 12 |
+
+The last row is the only failure with output on stdout: the worktree exists and the record is `active`, so a hook that needs the path can read it, and any caller that treats a non-zero exit as failure still does. These guarantees are for **human mode**. With `--json` stdout is the JSON object (`create.json`, or `error.json` on failure) and the stderr line is the same.
+
+### `remove --yes`
+
+A caller with `--yes` and no TTY is never asked anything: `remove` never prompts (without `--yes` and without a TTY it exits 13, `confirmation_required`, after the checks pass). Its wall time is bounded by `--wait-idle` (at most `10m`; the wait is skipped when the option is absent), plus the time to take the record and clone leases (`lease_wait` each, then exit 12 `busy`), plus the time of the checks, the teardown script and the hooks, each with its own timeout.
+
+With `--json`, `remove` carries the outcome class in an additive `outcome` member: of the success object (`remove.json`, always `removed`; a `--dry-run` object has none) and of the error object (`error.json`) of every failure of a command line that parsed as `remove` (an argument-parsing failure, exit 2, has none; it is `error`). It is the carrier because a caller already parses that object for `reason`, and the class must be read from the same place for success and failure. In human mode the class is the exit code and the stderr line, per the table.
+
+| Outcome | Exit | `reason` / `code` | Meaning |
+|---|---|---|---|
+| `removed` | 0 | | the worktree or throwaway is gone |
+| `refused_unmerged` | 20 | `unmerged` (a [local-mode](#local-mode) repo), `unpushed` (a repo with a remote) | commits are not merged (not pushed). Do not retry in a loop: merge with git and retry once, or stop and report |
+| `refused_in_use` | 20 | `in_use`, `held`, `locked`, `dirty`, `teardown` | the worktree is occupied, claimed, locked, not clean, or its teardown failed: wait, release, clean or ask a person; nothing was deleted |
+| `refused_other` | 20 | every other reason: `repo_config_changed`, `branch_in_use`, `branch_exists`, `path_exists`, `unlinked`, `not_owned`, `main_worktree` | a person decides; nothing was deleted |
+| `busy` | 12 | `busy` | another process holds a lease past `lease_wait`: retry later |
+| `error` | any other | any other code (including 1, 2, 10, 11, 13, 21 and the other 12s) | the call failed or needs a person; read `code` |
+
+The reason sets are those of the `refusal_reason` definition (`schemas/defs.json`); a reason added later is `refused_other` until this table says otherwise. Every row leaves stdout empty on failure in human mode, and prints the error line first on stderr.
+
+### Stability
+
+The stderr error line (its `wtctl: <code>: ` prefix, the `(<reason>)` suffix and the first-line position), the `create` stdout rules above, the outcome classes and which exit and reason map to each, and the `outcome` member are part of the interface as of interface 1.0.0 plus this addition: they change only under the semver rules of this document (a breaking change is a `!` commit and a major version; a new class or member is a minor). The message text after the code is not stable.
+
 ## Config
 
 `~/.config/wtctl/config.yaml` (`$XDG_CONFIG_HOME` respected; the same path on macOS), then `config.d/*.yaml` in lexical order (maps merge, lists replace except `hooks.<name>` lists, which append). Validated against `schemas/config.json` (every key, with its default, in `config.example.yaml`); invalid config exits 2 naming the key. Path keys accept an absolute path or a leading `~/` (expanded once); anything else exits 2. Precedence: flags > per-repo (`repos.<id>`) > environment > global config > built-in defaults.

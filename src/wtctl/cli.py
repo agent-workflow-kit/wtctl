@@ -12,7 +12,7 @@ from typing import NoReturn, TextIO
 from . import __version__, gateway
 from .actor import ActorError, parse_actor, resolve_actor
 from .context import Context, Result, Runtime
-from .errors import UsageError, WtctlError
+from .errors import UsageError, WtctlError, remove_outcome
 from .output import escape_text_lines, render_error, render_json
 from .registry import BY_KEY, COMMANDS, HUMAN_ONLY_FLAGS, is_human_only, load_handler
 
@@ -144,7 +144,7 @@ def _emit_error(err: WtctlError, *, as_json: bool, verbose: bool = False) -> int
         err = WtctlError("internal", f"could not render the {err.code} error")
         out, errtext = render_error(err, as_json=as_json)
     if isinstance(err, UsageError) and err.usage and not as_json:
-        errtext = escape_text_lines(err.usage) + errtext
+        errtext = errtext + escape_text_lines(err.usage)  # the error line stays first
     if out:
         _write(sys.stdout, out + "\n")
     elif err.stdout_text:
@@ -250,9 +250,11 @@ def _needs_me_name(args: argparse.Namespace, runtime: Runtime) -> bool:
 def _run(argv: list[str], runtime: Runtime) -> int:
     gateway.disable_dumpable()
     as_json, verbose = _prescan(argv)
+    is_remove = False
     try:
         args = _parse(argv)
         as_json, verbose = args.json, args.verbose
+        is_remove = args._key == "remove"
         args.decision_id = [*args.decision_id, *getattr(args, "decision_id_after", [])]
         actor = resolve_actor(
             args.actor,
@@ -282,8 +284,12 @@ def _run(argv: list[str], runtime: Runtime) -> int:
         _emit_result(load_handler(cmd)(ctx), ctx)
         return 0
     except WtctlError as err:
+        if is_remove:
+            err.fields["outcome"] = remove_outcome(err.code, err.fields.get("reason"))
         return _emit_error(err, as_json=as_json, verbose=verbose)
     except Exception as exc:  # noqa: BLE001 - anything uncaught is exit 1, `internal`
         err = WtctlError("internal", f"unexpected {type(exc).__name__}: {exc}")
         err.__cause__ = exc
+        if is_remove:
+            err.fields["outcome"] = "error"
         return _emit_error(err, as_json=as_json, verbose=verbose)
