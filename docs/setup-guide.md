@@ -256,7 +256,7 @@ $ wtctl config suggest
 #     remote: null
 ```
 
-Read it, then put it in `~/.config/wtctl/config.yaml` (or a file in `config.d/`) without the leading `# ` of the lines that have it; lines that start with `## ` are notes. `base` is the branch the clone has checked out: change it if work is merged into another branch. `wtctl validate` then checks the file, and `wtctl create --here` works from the clone.
+Read it, then put it in `~/.config/wtctl/config.yaml` (or a file in `config.d/`) without the leading `#` and the space after it, of the lines that have it; lines that start with `##` and a space are notes. `base` is the branch the clone has checked out: change it if work is merged into another branch. `wtctl validate` then checks the file, and `wtctl create --here` works from the clone.
 
 A repo with a remote (`origin` is `https://example.com/team/app.git`):
 
@@ -270,7 +270,7 @@ $ wtctl config suggest
 #     base: "main"
 ```
 
-Here the entry is optional; it pins the clone path and the base. Local mode, `setup` and the rest stay opt-ins you add by hand. When the config already has an entry for the clone or the id, the command exits 0 with a one-line `## ` note and no fragment. On a detached `HEAD` the `base` line is left out with a note (a no-remote repo needs one before the entry is valid). See [`config suggest`](interface.md#config-suggest).
+Here the entry is optional; it pins the clone path and the base. Local mode, `setup` and the rest stay opt-ins you add by hand. When the config already has an entry for the clone or the id, the command exits 0 with a one-line note that starts with `##` and no fragment. On a detached `HEAD` the `base` line is left out with a note (a no-remote repo needs one before the entry is valid). See [`config suggest`](interface.md#config-suggest).
 
 ## Checklist
 

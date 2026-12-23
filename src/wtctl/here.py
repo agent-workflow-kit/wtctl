@@ -269,8 +269,14 @@ def _from_origin(ctx: Context, common: str) -> str | None:
     values = [v for v in r.stdout.split(b"\0") if v]
     if r.returncode != 0 or len(values) != 1:
         return None
+    return _id_from_origin(ctx, values[0])
+
+
+def _id_from_origin(ctx: Context, value: bytes) -> str | None:
+    """The repo id of one ``remote.origin.url`` value: its normalized form, else the one
+    configured repo whose clone_url matches; None when neither gives an id."""
     try:
-        raw = values[0].decode("utf-8")
+        raw = value.decode("utf-8")
     except UnicodeDecodeError:
         return None
     stripped = urls.strip_userinfo(raw)
@@ -333,9 +339,14 @@ def find_checkout(cwd: str) -> Where:
     return _find(cwd)
 
 
+def id_from_origin(ctx: Context, value: bytes) -> str | None:
+    """See ``_id_from_origin`` (shared with ``config suggest``)."""
+    return _id_from_origin(ctx, value)
+
+
 def origin_urls(ctx: Context, common: str) -> list[bytes] | None:
     """The values of ``remote.origin.url`` of the clone (a hardened ``git config`` read, no
-    includes); None when the read failed."""
+    includes); empty values are kept; None when the read failed."""
     git = open_git(ctx.config, ctx.gateway)
     r = git.run(
         ["config", "--no-includes", "-z", "--get-all", "remote.origin.url"],
@@ -344,4 +355,5 @@ def origin_urls(ctx: Context, common: str) -> list[bytes] | None:
     )
     if r.timed_out or r.returncode not in (0, 1):
         return None
-    return [v for v in r.stdout.split(b"\0") if v]
+    values = r.stdout.split(b"\0")
+    return values[:-1] if values[-1] == b"" else values  # -z ends each value with NUL

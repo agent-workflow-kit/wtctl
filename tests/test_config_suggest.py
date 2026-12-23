@@ -112,7 +112,7 @@ def test_json(capsys, world, monkeypatch) -> None:
     data = r.json()
     validate("wtctl/cli/config-suggest.json", data)
     assert data["repo"] == "local/j" and data["exists"] is False
-    assert data["fragment"].rstrip("\n") == r.out.replace("\n", "\n").rstrip("\n") or True
+    assert data["fragment"] == suggest(capsys, world).out
     assert data["fragment"] and "local_mode" in data["fragment"]
 
 
@@ -126,30 +126,35 @@ def test_dry_run_is_a_usage_error(capsys, world, monkeypatch) -> None:
     assert suggest(capsys, world, "--dry-run").code == 2
 
 
-def test_existing_entry_by_clone(capsys, world, monkeypatch) -> None:
+def test_existing_entry_by_clone(capsys, world, private_home, monkeypatch) -> None:
     repo = make_repo(world / "work" / "e")
     cfg = {"root": str(world / "wtroot"), "repos": {"local/e": {
         "clone": str(repo), "base": "main", "local_mode": True, "remote": None}}}  # fmt: skip
     (world / "config.yaml").write_text(json.dumps(cfg))
     monkeypatch.chdir(repo)
+    before = snapshot(world, private_home)
     r = suggest(capsys, world)
     assert r.code == 0
-    assert "already" in r.out and r.out.startswith("## ")
-    assert "repos:" not in uncomment(r.out).replace("repos: ", "")
+    assert "already" in r.out
+    assert all(line.startswith("## ") for line in r.out.splitlines())
+    assert snapshot(world, private_home) == before
     j = suggest(capsys, world, "--json").json()
     validate("wtctl/cli/config-suggest.json", j)
     assert j["exists"] is True and j["fragment"] is None and j["repo"] == "local/e"
 
 
-def test_existing_entry_by_id_with_other_clone(capsys, world, monkeypatch) -> None:
+def test_existing_entry_by_id_with_other_clone(capsys, world, private_home, monkeypatch) -> None:
     repo = make_repo(world / "work" / "e")
     other = make_repo(world / "work2" / "e")
     cfg = {"root": str(world / "wtroot"), "repos": {"local/e": {
         "clone": str(other), "base": "main", "local_mode": True, "remote": None}}}  # fmt: skip
     (world / "config.yaml").write_text(json.dumps(cfg))
     monkeypatch.chdir(repo)
+    before = snapshot(world, private_home)
     r = suggest(capsys, world)
     assert r.code == 0 and "already" in r.out
+    assert all(line.startswith("## ") for line in r.out.splitlines())
+    assert snapshot(world, private_home) == before
 
 
 def test_not_a_repository(capsys, world, monkeypatch) -> None:
@@ -350,3 +355,37 @@ def test_quote_refuses_lone_surrogates() -> None:
 
     with pytest.raises(UsageError):
         quote("a\udcffb")
+
+
+def test_origin_matched_by_clone_url_like_create_here(capsys, world, monkeypatch) -> None:
+    repo = make_repo(world / "work" / "t", origin="/srv/git/thing.git")
+    cfg = {"root": str(world / "wtroot"), "repos": {"example.com/team/thing": {
+        "clone": str(world / "elsewhere"), "clone_url": "/srv/git/thing.git"}}}  # fmt: skip
+    (world / "config.yaml").write_text(json.dumps(cfg))
+    monkeypatch.chdir(repo)
+    r = suggest(capsys, world, "--json")
+    assert r.code == 0, r.err
+    assert r.json()["repo"] == "example.com/team/thing"
+
+
+def test_empty_origin_url_is_exit_10(capsys, world, monkeypatch) -> None:
+    repo = make_repo(world / "work" / "eo", origin="https://example.com/a/b")
+    git(repo, "config", "remote.origin.url", "")
+    monkeypatch.chdir(repo)
+    assert suggest(capsys, world).code == 10
+
+
+def test_empty_among_several_origin_urls_is_exit_10(capsys, world, monkeypatch) -> None:
+    repo = make_repo(world / "work" / "es", origin="https://example.com/a/b")
+    git(repo, "config", "--add", "remote.origin.url", "")
+    monkeypatch.chdir(repo)
+    assert suggest(capsys, world).code == 10
+
+
+def test_unreadable_head_is_exit_10(capsys, world, monkeypatch) -> None:
+    repo = make_repo(world / "work" / "uh")
+    (repo / ".git" / "HEAD").write_text("ref: refs/heads/b\tc\n")
+    monkeypatch.chdir(repo)
+    r = suggest(capsys, world)
+    assert r.code == 10, r.err
+    assert r.out == ""

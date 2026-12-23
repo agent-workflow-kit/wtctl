@@ -62,8 +62,8 @@ def local_id(clone: str) -> str:
         return urls.validate_repo_id(f"local/{name}")
     except UsageError:
         raise UsageError(
-            f"config suggest: the directory name {here._shown(os.path.basename(clone))!r} gives no "
-            "valid repo id; write the entry by hand (docs/interface.md, Identifiers)"
+            f'config suggest: the directory name "{here._shown(os.path.basename(clone))}" gives '
+            "no valid repo id; write the entry by hand (docs/interface.md, Identifiers)"
         ) from None
 
 
@@ -86,27 +86,22 @@ def _origin_id(ctx: Context, common: str) -> str | None | bool:
         return False
     if not values:
         return None
-    try:
-        raw = values[0].decode("utf-8")
-    except UnicodeDecodeError:
+    if b"" in values:
         return False
-    stripped = urls.strip_userinfo(raw)
-    norm = urls.normalize_url(stripped)
-    if norm is None:
-        return False
-    try:
-        return urls.validate_repo_id(norm)
-    except UsageError:
-        return False
+    return here.id_from_origin(ctx, values[0]) or False
 
 
 def _branch(ctx: Context, where: here.Where, clone: str) -> str | None:
     git = open_git(ctx.config, ctx.gateway)
     r = git.run(["symbolic-ref", "-q", "HEAD"], git_dir=where.common, cwd=clone, timeout=60)
-    if r.timed_out or r.returncode not in (0, 1):
+    if r.timed_out:
         raise WtctlError("internal", "config suggest: cannot read HEAD of the clone")
     if r.returncode == 1:
         return None
+    if r.returncode != 0:
+        raise WtctlError(
+            "not_found", "config suggest: HEAD of the clone is not readable (is it hand-edited?)"
+        )
     ref = r.stdout.decode("utf-8", "surrogateescape").rstrip("\n")
     return ref.removeprefix("refs/heads/") if ref.startswith("refs/heads/") else None
 
