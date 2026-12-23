@@ -173,7 +173,7 @@ Removal runs the teardown:
 wtctl remove <id|path> --yes
 ```
 
-`--yes` is needed without a terminal. The order is: the usual checks (dirty, unpushed, held, ...), the teardown checks, `pre-remove`, the in-use check, deletion, `post-remove`. After a completed teardown the values are released and the record has no `setup` member any more. If you call it from a hook or an agent, pass `--actor auto:<name>`; see [Unattended use](interface.md#unattended).
+`--yes` is needed without a terminal. The order is: the usual checks (dirty, unpushed (`unmerged` in local mode), held, ...), the teardown checks, `pre-remove`, the in-use check, deletion, `post-remove`. After a completed teardown the values are released and the record has no `setup` member any more. If you call it from a hook or an agent, pass `--actor auto:<name>`; see [Unattended use](interface.md#unattended).
 
 A worktree left by a failed setup cannot be repaired in place: `wtctl remove <id>` and create again.
 
@@ -201,7 +201,7 @@ $ echo $?
 
 What overrides what:
 
-- **`--force` overrides none of these.** It exists for `held`, `dirty` and `unpushed`, and only for a human. Run with a human actor, a teardown refusal stays (exit 20). Without a human actor `--force` is a usage error (exit 2, `--force needs a human actor`).
+- **`--force` overrides none of these.** It exists for `held`, `dirty` and `unpushed` (`unmerged` in local mode), and only for a human. Run with a human actor, a teardown refusal stays (exit 20). Without a human actor `--force` is a usage error (exit 2, `--force needs a human actor`).
 - **`--skip-teardown` is human-only.** An `auto` actor (no terminal, or `--actor auto:<name>`) gets exit 2: `--skip-teardown needs a human actor`. A person passes it, from a terminal or with `--actor human:<user>`, after deciding what to clean up by hand. No script runs, the worktree is removed by the usual rules, and the values stay reserved:
 
   ```text

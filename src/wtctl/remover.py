@@ -203,6 +203,8 @@ class Remover:
         return {k: self.checks[k] for k in ORDER if k in self.checks}
 
     def _refuse(self, reason: str, message: str, **fields: Any) -> WtctlError:
+        if reason == "unpushed" and self.local_mode:
+            reason = "unmerged"  # local mode: containment in the base, never "pushed"
         details = fields.pop("details", None)
         extra: dict[str, Any] = {} if details is None else {"details": details}
         return WtctlError(
@@ -570,7 +572,18 @@ class Remover:
             return f"{self.rid} has changes that would be lost"
         if not self.local_mode:
             return f"{self.rid} has commits that are not pushed"
-        text = f"{self.rid} has commits that are not contained in the local base"
+        problem = self._base_problem()
+        if problem is not None:
+            base = self._base_name()
+            subject = "the local base" if base == "the local base" else f"the base {base}"
+            return (
+                f"{self.rid} has commits whose containment cannot be checked: "
+                f"{subject} is unavailable ({problem})"
+            )
+        text = (
+            f"{self.rid} has commits that are not merged into {self._base_name()}; a squash or "
+            "rebase merge leaves the original commits uncontained and does not count"
+        )
         if any(
             d.get("branch") is None and d.get("sha") is not None
             for d in self.checks["unpushed_branches"]["details"]
@@ -580,6 +593,18 @@ class Remover:
                 "sha or merge it into the base (a rescue branch does not clear it)"
             )
         return text
+
+    def _base_problem(self) -> str | None:
+        """The `base_problem` of an `unpushed_head` `base_unavailable` detail, else None."""
+        for d in self.checks["unpushed_head"]["details"]:
+            if d.get("detail") == "base_unavailable":
+                return str(d.get("base_problem"))
+        return None
+
+    def _base_name(self) -> str:
+        """The base the refusal names (the ref last read; the local base when it has none)."""
+        ref = self.contain.base.ref if self.contain is not None else None
+        return _escape(ref) if ref else "the local base"
 
     # -- step 7 -------------------------------------------------------------------------------
 
@@ -752,7 +777,9 @@ class Remover:
         if added:
             self.checks["unpushed_head"] = {"status": "fail", "details": added}
             raise self._refuse(
-                "unpushed", f"a submodule of {self.rid} has commits that are not pushed"
+                "unpushed",
+                f"a submodule of {self.rid} has commits that are not "
+                + ("merged" if self.local_mode else "pushed"),
             )
         if head != self.head:
             self.checks["unpushed_head"] = {
@@ -795,7 +822,8 @@ class Remover:
             self.checks.update(new)
             raise self._refuse(
                 "unpushed",
-                f"{self.rid} is no longer contained in the local base: it changed after the checks",
+                f"{self.rid} is no longer merged into {self._base_name()}: it changed after the "
+                "checks",
             )
         assert inp.local is not None
         self.head_contained = inp.local.contains(head).pushed
@@ -1272,7 +1300,7 @@ class Remover:
         note = self._audit_failed(prepared)
         raise self._refuse(
             "unpushed",
-            f"the admin entry of {rec['id']} holds {sha}, which is neither contained in the local "
+            f"the admin entry of {rec['id']} holds {sha}, which is neither merged into the local "
             "base nor kept by a branch, a tag or a remote-tracking ref; secure that commit (tag "
             f"it or merge it) and run remove again, or use --force{note}",
         )
@@ -1360,7 +1388,7 @@ class Remover:
         why = (
             f"the base is unavailable ({base.problem})"
             if base.problem
-            else f"it is not contained in {_escape(str(base.ref))}"
+            else f"it is not merged into {_escape(str(base.ref))}"
         )
         self.warnings.append(f"the branch {_escape(str(plan.branch))} was kept: {why}")
 

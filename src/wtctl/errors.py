@@ -60,6 +60,7 @@ REFUSAL_REASONS = frozenset(
     {
         "dirty",
         "unpushed",
+        "unmerged",
         "repo_config_changed",
         "branch_in_use",
         "branch_exists",
