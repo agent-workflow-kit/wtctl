@@ -206,7 +206,7 @@ def test_refused_other(w: E2E) -> None:
             "repo_config_changed", "refused_other")  # fmt: skip
 
 
-def test_refused_other_not_owned(w: E2E, tmp_path: Path) -> None:
+def test_adopted_record_needs_a_human_and_is_an_error_outcome(w: E2E) -> None:
     manual = w.tmp / "manual"
     w.git("worktree", "add", "-q", "-b", "manual", str(manual))
     rec = w.ok("adopt", str(manual))["record"]
