@@ -1151,7 +1151,7 @@ Every failure of every command (every non-zero exit, in human mode and with `--j
 wtctl: <code>: <message> (<reason>)
 ```
 
-`<code>` is the `error.code`; `<message>` is the error's `message`, escaped; ` (<reason>)` is present only for exit 20 and is the refusal `reason`. The line is one line (control, C1, line-separator and bidi characters in the message are escaped as `\xNN` / `\uNNNN`, so a name or a path taken from the repository cannot add lines or move the cursor), and at most 256 characters including the prefix: a longer message is cut with a trailing `...`, never the code or the reason. Anything longer (a usage block, a `--verbose` trace) comes after it, so `head -n 1` of stderr is the line and a caller needs nothing else for a log message. `--quiet` does not suppress it. The line replaces the `wtctl: error: <message> (<reason>)` line of earlier releases (same message and reason text, `error` replaced by the code); the message wording is not part of the contract, the prefix, the code and the reason are.
+`<code>` is the `error.code`; `<message>` is the error's `message`, escaped; the parenthesised reason is present only for exit 20 and is the refusal `reason`. The line is one line (control, C1, line-separator and bidi characters in the message are escaped as `\xNN` / `\uNNNN`, so a name or a path taken from the repository cannot add lines or move the cursor), and at most 256 characters including the prefix: a longer message is cut with a trailing `...`, never the code or the reason. Anything longer (a usage block, a `--verbose` trace) comes after it, so `head -n 1` of stderr is the line and a caller needs nothing else for a log message. `--quiet` does not suppress it. The line replaces the `wtctl: error: <message> (<reason>)` line of earlier releases (same message and reason text, `error` replaced by the code); the message wording is not part of the contract, the prefix, the code and the reason are.
 
 ### `create`
 
@@ -1182,7 +1182,7 @@ The reason sets are those of the `refusal_reason` definition (`schemas/defs.json
 
 ### Stability
 
-The stderr error line (its `wtctl: <code>: ` prefix, the `(<reason>)` suffix and the first-line position), the `create` stdout rules above, the outcome classes and which exit and reason map to each, and the `outcome` member are part of the interface as of interface 1.0.0 plus this addition: they change only under the semver rules of this document (a breaking change is a `!` commit and a major version; a new class or member is a minor). The message text after the code is not stable.
+The stderr error line (its `wtctl: <code>:` prefix, the reason suffix and the first-line position), the `create` stdout rules above, the outcome classes and which exit and reason map to each, and the `outcome` member are part of the interface as of interface 1.0.0 plus this addition: they change only under the semver rules of this document (a breaking change is a `!` commit and a major version; a new class or member is a minor). The message text after the code is not stable.
 
 ## Config
 

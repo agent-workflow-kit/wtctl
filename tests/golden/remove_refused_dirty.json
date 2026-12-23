@@ -60,6 +60,7 @@
     "status": "pass",
     "details": []
    }
-  }
+  },
+  "outcome": "refused_in_use"
  }
 }
