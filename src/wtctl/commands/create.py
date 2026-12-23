@@ -917,7 +917,7 @@ class Creator:
                 plan.start,
                 settings,
                 token_envs=self.config.token_envs,
-                lease_wait_s=self.config.lease_wait_s,
+                lease_wait_s=self.config.declared_lease_wait_s,
             )
         except setupload.SetupError as exc:
             raise setupload.create_failed(exc) from None

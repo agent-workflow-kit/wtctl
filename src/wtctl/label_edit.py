@@ -9,15 +9,9 @@ from . import labels as labelmod
 from .context import Context, Result
 from .state import record_lease
 
-DEFAULT_LEASE_WAIT = 600.0  # seconds; `lease_wait` defaults to 10m
-
-
 def lease_wait(ctx: Context) -> float:
-    """Seconds to wait for a held lease.
-
-    TODO(#3): read `lease_wait` from the validated configuration (``ctx.config``).
-    """
-    return DEFAULT_LEASE_WAIT
+    """Seconds to wait for a held lease (``--lease-wait``, else the configured ``lease_wait``)."""
+    return float(ctx.config.lease_wait_s)
 
 
 def _pairs(rendered: list[str]) -> set[labelmod.Pair]:

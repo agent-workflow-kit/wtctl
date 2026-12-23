@@ -12,6 +12,7 @@ from typing import NoReturn, TextIO
 from . import __version__, gateway
 from .actor import ActorError, parse_actor, resolve_actor
 from .context import Context, Result, Runtime
+from .duration import parse_duration
 from .errors import UsageError, WtctlError
 from .output import escape_text_lines, render_error, render_json
 from .registry import BY_KEY, COMMANDS, HUMAN_ONLY_FLAGS, is_human_only, load_handler
@@ -29,6 +30,19 @@ def _actor_arg(value: str) -> str:
     except ActorError as exc:
         raise argparse.ArgumentTypeError(str(exc)) from None
     return value
+
+
+MAX_LEASE_WAIT_S = 52 * 604800  # `--lease-wait` accepts at most 52w
+
+
+def _lease_wait_arg(value: str) -> int:
+    try:
+        seconds = parse_duration(value, flag="--lease-wait")
+    except UsageError as exc:
+        raise argparse.ArgumentTypeError(str(exc)) from None
+    if seconds > MAX_LEASE_WAIT_S:
+        raise argparse.ArgumentTypeError(f"--lease-wait {value!r} is more than 52w")
+    return seconds
 
 
 def _decision_id_arg(value: str) -> str:
@@ -63,6 +77,13 @@ def _global_flags(*, top: bool) -> _Parser:
     g.add_argument("--dry-run", action="store_true", default=default(False))
     g.add_argument("--yes", action="store_true", default=default(False), help="skip prompts")
     g.add_argument("--actor", type=_actor_arg, metavar="ACTOR", default=default(None))
+    g.add_argument(
+        "--lease-wait",
+        type=_lease_wait_arg,
+        metavar="DURATION",
+        default=default(None),
+        help="wait at most DURATION for a held lease (overrides WTCTL_LEASE_WAIT and lease_wait)",
+    )
     g.add_argument(
         "--decision-id",
         action="append",

@@ -112,6 +112,13 @@ def _status(p: argparse.ArgumentParser) -> None:
     p.add_argument("--holder")
 
 
+def _status_only(p: argparse.ArgumentParser) -> None:
+    _status(p)
+    p.add_argument(
+        "--no-refresh", action="store_true", help="do not refresh the mirror (no network)"
+    )
+
+
 def _remove(p: argparse.ArgumentParser) -> None:
     _status(p)
     p.add_argument("--keep-branch", action="store_true")
@@ -214,7 +221,7 @@ COMMANDS: tuple[Command, ...] = (
     Command("list", ("list",), "list records", "#7", _list),
     Command("browse", ("browse",), "browse records interactively (read-only)", "#32", _list),
     Command("show", ("show",), "print one record", "#7", _target),
-    Command("status", ("status",), "report what remove would do", "#19", _status),
+    Command("status", ("status",), "report what remove would do", "#19", _status_only),
     Command("remove", ("remove",), "remove a worktree or throwaway", "#20", _remove, dry_run=True),
     Command(
         "bootstrap",
