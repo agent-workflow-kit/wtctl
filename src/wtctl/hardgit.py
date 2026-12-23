@@ -587,6 +587,8 @@ class Git:
             index_file=index_file,
             allow_shallow=allow_shallow,
         )
+        if sub == "status":
+            env["GIT_OPTIONAL_LOCKS"] = "0"  # a status never writes the index it reads
         return GitCommand(argv, env, cwd)
 
     def build(

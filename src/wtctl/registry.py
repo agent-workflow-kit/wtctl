@@ -75,6 +75,11 @@ def _create(p: argparse.ArgumentParser) -> None:
     branch.add_argument("--detach", action="store_true")
     p.add_argument("--base", metavar="BRANCH")
     p.add_argument("--ref", metavar="SHA")
+    p.add_argument(
+        "--from-head",
+        action="store_true",
+        help="start at the main checkout's HEAD; the base is --base or its checked-out branch",
+    )
     p.add_argument("--name")
     p.add_argument("--holder")
     p.add_argument("--no-bootstrap", action="store_true")

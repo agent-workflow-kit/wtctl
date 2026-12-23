@@ -38,7 +38,7 @@ from .. import sparse as sparsemod
 from ..context import Context, Result
 from ..errors import UsageError, WtctlError, bootstrap_failed_details
 from ..gitsetup import open_git, with_filters
-from ..hardgit import Git
+from ..hardgit import Git, PorcelainError, parse_status_v2
 from ..locate import Resolver, describe_mount, identity_str
 from ..mirror import Mirror, Tips
 from ..packs import clone_has_commit, transfer_base
@@ -99,6 +99,7 @@ class Options:
     copy_env: bool
     override_escalation: bool
     sparse: list[str]  # normalized cone directories; empty: a full checkout
+    from_head: bool = False  # start at the clone's HEAD (--from-head)
     standing_in: here.Found | None = None  # --here: the clone the caller stands in
 
 
@@ -123,6 +124,8 @@ def parse_options(ctx: Context) -> Options:
         raise UsageError(f"invalid name {a.name!r}: expected ^[A-Za-z0-9][A-Za-z0-9._-]{{0,63}}$")
     if a.holder is not None:
         check_holder(a.holder)
+    if a.from_head and a.ref is not None:
+        raise UsageError("--from-head cannot be combined with --ref")
     if a.ref is not None and not SHA.fullmatch(a.ref):
         raise UsageError("--ref must be a full 40-digit lowercase hex commit id")
     if a.base is not None:
@@ -151,6 +154,7 @@ def parse_options(ctx: Context) -> Options:
         copy_env=a.copy_env,
         override_escalation=a.override_escalation,
         sparse=sparse_dirs,
+        from_head=a.from_head,
     )
 
 
@@ -263,6 +267,8 @@ class Creator:
                 "remote_mismatch", f"the clone of {o.repo} changed while create was starting"
             )
         again.require_anchor()
+        self._from_head()  # before the id is taken: a usage error burns none
+        o = self.o
         # 4. the record id (a vetoed create burns it)
         self.rid = self.state.preview_id() if self.dry else self.state.allocate_id()
         # a repo with no remote has no mirror and no network git (Local mode > No remote)
@@ -338,6 +344,95 @@ class Creator:
             except BaseException as exc:
                 self._abort_state(record["id"], exc, rlease)
                 raise
+
+    # -- the main checkout's HEAD (--from-head) ------------------------------------------------
+
+    def _from_head(self) -> None:
+        """``--from-head``: ``--ref`` becomes the commit the clone's ``HEAD`` points at and, unless
+        ``--base`` was given, ``--base`` the local branch it has checked out. Reads only. A dirty
+        working tree is a warning (also with ``--here`` and ``--ref``): the worktree is built from
+        a commit, so uncommitted work is not in it."""
+        o = self.o
+        if not (o.from_head or (o.standing_in is not None and o.ref is not None)):
+            return
+        if o.from_head:
+            sha, branch = self._read_head()
+            base = o.base
+            if base is None:
+                if branch is None:
+                    raise UsageError(
+                        "--from-head: HEAD of the main checkout is detached; pass --base "
+                        "<branch> or check out a branch"
+                    )
+                base = branch
+                worktrees.check_ref_name(self.git, base, what="the checked-out branch")
+            self.o = dataclasses.replace(o, ref=sha, base=base)
+        self._warn_if_dirty()
+
+    def _read_head(self) -> tuple[str, str | None]:
+        """``(commit, branch)`` of the clone's ``HEAD``; the branch is None when detached."""
+        common = self.res.common_dir
+        sym = self.git.run(
+            ["symbolic-ref", "-q", "HEAD"], git_dir=common, cwd=self.res.clone_path, timeout=60
+        )
+        branch: str | None = None
+        if sym.timed_out or sym.returncode not in (0, 1):
+            raise worktrees.create_failed("cannot read HEAD of the main checkout")
+        if sym.returncode == 0:
+            ref = sym.stdout.decode("utf-8", "surrogateescape").strip()
+            if not ref.startswith("refs/heads/"):
+                raise worktrees.create_failed(f"HEAD of the main checkout is {ref!r}, not a branch")
+            branch = ref.removeprefix("refs/heads/")
+        r = self.git.run(
+            ["rev-parse", "--verify", "-q", "HEAD^{commit}"],
+            git_dir=common,
+            cwd=self.res.clone_path,
+            timeout=60,
+        )
+        sha = r.stdout.decode("ascii", "replace").strip()
+        if r.timed_out or r.returncode != 0 or not SHA.fullmatch(sha):
+            if branch is not None and not r.timed_out:
+                raise WtctlError(
+                    "ref_not_found",
+                    f"--from-head: the branch {branch!r} checked out in the main checkout has "
+                    "no commits yet",
+                )
+            raise worktrees.create_failed("cannot read the commit of HEAD of the main checkout")
+        return sha, branch
+
+    def _warn_if_dirty(self) -> None:
+        """One warning when the clone's working tree has uncommitted changes or untracked files
+        that are not ignored. One read-only ``git status`` (no optional index write); a failure is
+        a warning too, never an error."""
+        clone = self.res.clone_path
+        if not os.path.isdir(os.path.join(clone, ".git")) and not os.path.isfile(
+            os.path.join(clone, ".git")
+        ):
+            return  # a bare clone has no working tree
+        r = self.git.run(
+            ["status", "--porcelain=v2", "-z", "--untracked-files=normal", "--ignored=no"],
+            git_dir=self.res.common_dir,
+            work_tree=clone,
+            cwd=clone,
+            honor_filters=True,
+            timeout=60,
+        )
+        if r.timed_out or r.returncode != 0:
+            self.warnings.append(
+                "could not check the main checkout for uncommitted changes; the new worktree "
+                "does not contain any"
+            )
+            return
+        try:
+            dirty = bool(parse_status_v2(r.stdout))
+        except PorcelainError:
+            dirty = True
+        if dirty:
+            self.warnings.append(
+                f"the main checkout {clone} has uncommitted changes (or untracked files): the "
+                "new worktree is built from a commit and does not contain them; nothing was "
+                "copied"
+            )
 
     # -- names (step 7) ----------------------------------------------------------------------
 
@@ -1970,6 +2065,8 @@ def run(ctx: Context) -> Result:
     if ctx.args.here and ctx.args.throwaway:
         raise UsageError("--here and --throwaway are mutually exclusive")
     if ctx.args.throwaway:
+        if ctx.args.from_head:
+            raise UsageError("--from-head is not for --throwaway")
         if ctx.args.repo is None:
             raise UsageError("create --throwaway needs --repo <repo-id>")
         from .. import throwaway  # noqa: PLC0415 - throwaway imports record helpers from here
