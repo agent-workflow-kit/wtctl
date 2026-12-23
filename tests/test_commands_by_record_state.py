@@ -207,6 +207,7 @@ NO_STATE_DEPENDENCE = {
     "clone": "clones a repo id; reads no record",
     "browse": "read-only view of the records of every state; its exit never depends on a state",
     "validate": "checks the config and environment; reads no state and no record",
+    "config_suggest": "prints a commented repo entry for the current directory; reads no record",
     "export": "prints audit.jsonl or log.jsonl; reads no record",
     "cron_install": "writes crontab entries; reads no record",
     "cron_uninstall": "removes crontab entries; reads no record",

@@ -215,6 +215,10 @@ def _cron_install(p: argparse.ArgumentParser) -> None:
     p.add_argument("--env-file", metavar="FILE")
 
 
+def _config_suggest(p: argparse.ArgumentParser) -> None:
+    p.add_argument("--here", action="store_true", help="the current directory (the default)")
+
+
 def _validate(p: argparse.ArgumentParser) -> None:
     p.add_argument("--probe", action="store_true", help="also run live checks (network, tokens)")
 
@@ -283,6 +287,13 @@ COMMANDS: tuple[Command, ...] = (
         "check the config and environment (offline, read-only; --probe: live checks)",
         "#93",
         _validate,
+    ),
+    Command(
+        "config_suggest",
+        ("config", "suggest"),
+        "print a commented repo entry for the current repository (writes nothing)",
+        "#192",
+        _config_suggest,
     ),
     Command("export", ("export",), "print audit or log records", "#5", _export),
     Command(
