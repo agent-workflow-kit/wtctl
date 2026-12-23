@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import os
 import sqlite3
+import subprocess
 import time
 from collections.abc import Iterator
 from pathlib import Path
@@ -19,6 +20,7 @@ from tests.removallib import RW
 from tests.test_local_e2e import E2E, REPO, spawn_sleeper, stop
 from wtctl.config import Config
 from wtctl.gateway import run_git, system_process_identity
+from wtctl.state import clone_lease
 
 # -- a real second process holding a lease ------------------------------------------------------
 
@@ -130,8 +132,8 @@ def test_flag_beats_env_and_config(w: E2E, holders: Any) -> None:
     w.env["WTCTL_LEASE_WAIT"] = "10m"
     rec = w.made("--name", "p1")
     holders(f"record:{rec['id']}")
-    took, _ = timed(w, "remove", rec["id"], "--yes", "--lease-wait", "1s")
-    assert took < 30
+    took, _ = timed(w, "remove", rec["id"], "--yes", "--lease-wait", "3s")
+    assert 2.5 <= took < 30  # the flag's 3s, not the 10m of env and config
 
 
 def test_flag_can_lengthen_a_short_config(w: E2E, holders: Any) -> None:
@@ -149,7 +151,30 @@ def test_env_beats_config_without_the_flag(w: E2E, holders: Any) -> None:
     rec = w.made("--name", "p3")
     holders(f"record:{rec['id']}")
     took, _ = timed(w, "remove", rec["id"], "--yes")
-    assert took < 30
+    assert 0.8 <= took < 30  # the env's 1s, not the config's 10m
+
+
+def test_config_lease_wait_flows_through_with_no_flag(w: E2E, holders: Any) -> None:
+    w.top["lease_wait"] = "2s"
+    rec = w.made("--name", "p4")
+    holders(f"record:{rec['id']}")
+    took, err = timed(w, "remove", rec["id"], "--yes")
+    assert err["code"] == "busy" and 1.5 <= took < 30
+
+
+def test_label_add_honours_flag_env_and_config(w: E2E, holders: Any) -> None:
+    w.top["lease_wait"] = "10m"
+    rec = w.made("--name", "l1")
+    holders(f"record:{rec['id']}")
+    took, err = timed(w, "label", "add", rec["id"], "k=v", "--lease-wait", "2s")
+    assert err["code"] == "busy" and 1.5 <= took < 30  # flag over config
+    w.env["WTCTL_LEASE_WAIT"] = "1s"
+    took, err = timed(w, "label", "add", rec["id"], "k=v")
+    assert err["code"] == "busy" and 0.8 <= took < 30  # env over config
+    del w.env["WTCTL_LEASE_WAIT"]
+    w.top["lease_wait"] = "2s"
+    took, err = timed(w, "label", "add", rec["id"], "k=v")
+    assert err["code"] == "busy" and 1.5 <= took < 30  # config alone
 
 
 @pytest.mark.parametrize(
@@ -215,18 +240,46 @@ def test_no_refresh_makes_no_network_call_and_skips_the_fetch(rw: RW, capsys) ->
     assert any("--no-refresh" in x for x in d["warnings"])
 
 
-def test_no_refresh_takes_no_clone_lease(rw: RW, capsys) -> None:  # noqa: ANN001
-    """A held per-clone lease is irrelevant to it: no 5 s wait, no busy warning."""
+def hold_clone_lease(rw: RW) -> Iterator[Any]:
+    """A real child process owns the clone's lease (recorded PID, stopped in teardown)."""
+    env = {"PATH": os.environ["PATH"], "HOME": str(rw.home)}
+    proc = subprocess.Popen(
+        ["sleep", "120"], cwd=rw.tmp, env=env, stdin=subprocess.DEVNULL, start_new_session=True
+    )
+    try:
+        start = system_process_identity().start_time(proc.pid)
+        assert start is not None
+        rw.db_exec(
+            "INSERT INTO leases(name, pid, start_time, expires) VALUES (?, ?, ?, ?)",
+            clone_lease(os.path.realpath(rw.clone)), proc.pid, start, time.time() + 600,
+        )  # fmt: skip
+        yield proc
+    finally:
+        stop(proc)
+
+
+@pytest.fixture
+def clone_held(rw: RW, capsys) -> Iterator[Any]:  # noqa: ANN001
     rw.start(capsys)
-    rw.db_exec(
-        "INSERT INTO leases(name, pid, start_time, expires) VALUES (?, ?, ?, ?)",
-        f"clone:{os.path.realpath(rw.clone)}", os.getpid(),
-        str(system_process_identity().start_time(os.getpid())), time.time() + 600,
-    )  # fmt: skip
-    t0 = time.monotonic()
+    yield from hold_clone_lease(rw)
+
+
+def test_plain_status_hits_the_busy_path_on_the_planted_lease(rw: RW, clone_held, capsys) -> None:  # noqa: ANN001
+    """Control: the planted lease name is the real one, so plain status sees it busy."""
+    d = rw.st(capsys)
+    assert d["checks"]["fetch"]["status"] == "skipped"
+    assert any("per-clone lease is held elsewhere" in x for x in d["warnings"])
+
+
+def test_no_refresh_takes_no_clone_lease(rw: RW, clone_held, capsys) -> None:  # noqa: ANN001
+    """A clone lease held by another process is irrelevant to it: no wait, no busy warning."""
     d = rw.st(capsys, "--no-refresh")
-    assert time.monotonic() - t0 < 4
+    assert d["checks"]["fetch"] == {"status": "skipped", "details": []}
     assert not any("per-clone lease" in x for x in d["warnings"])
+    assert [x for x in d["warnings"] if "--no-refresh" in x] == [
+        "the mirror refresh was skipped: --no-refresh"
+    ]
+    assert d["force_overrides"] == [] and d["would_remove"] is None
 
 
 def test_no_refresh_still_reports_a_local_refusal(rw: RW, capsys) -> None:  # noqa: ANN001
