@@ -418,6 +418,38 @@ def test_a_rerun_with_nothing_detected_changes_no_state(w: CW, capsys, installer
     assert lines(installer) == []
 
 
+def test_a_rerun_with_nothing_detected_but_copied_env_keeps_state_and_empties_steps(
+    w: CW,
+    capsys,  # noqa: ANN001
+    installer: Path,
+) -> None:
+    push_files(w, {"uv.lock": "x"})
+    w.repo_cfg["bootstrap"] = {"detect": True}
+    rec = ok(w.create(capsys))["record"]
+    assert lines(installer) == ["uv sync --frozen"]
+    assert w.records()[0]["bootstrap_state"] == "ok"
+    wt = Path(rec["path"])
+    w.g(["rm", "-q", "uv.lock"], wt)  # the worktree's HEAD no longer holds a lockfile
+    w.g(["commit", "-q", "-m", "drop lockfile"], wt)
+    (w.clone / ".env").write_text("K=v\n")
+    w.repo_cfg["copy_env"] = [".env"]
+    runs = "SELECT MAX(run) AS n FROM bootstrap_runs WHERE record_id = ?"
+    before = w.rows(runs, rec["id"])[0]["n"]
+    r = w.cli(capsys, "bootstrap", rec["id"], "--copy-env", human=True)
+    assert r.code == 0, (r.out, r.err)
+    data = r.json()
+    assert any("no lockfile detected" in x for x in data["warnings"])
+    assert data["bootstrap"]["state"] == "ok" and w.records()[0]["bootstrap_state"] == "ok"
+    assert data["bootstrap"]["steps"] == []
+    assert w.rows(runs, rec["id"])[0]["n"] == before + 1
+    assert (wt / ".env").exists()
+    assert lines(installer) == ["uv sync --frozen"]  # no second install
+
+
+def test_every_binary_of_the_table_is_guarded() -> None:
+    assert {e.argv[0] for e in bootdetect.TABLE} <= set(MANAGERS)
+
+
 def test_create_reads_the_lockfiles_once_and_runs_what_it_read(
     w: CW,
     capsys,  # noqa: ANN001

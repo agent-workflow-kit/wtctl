@@ -88,8 +88,9 @@ def run(ctx: Context) -> Result:
                     "busy", f"the lease on {record['id']} was lost during bootstrap; nothing stored"
                 )
             if not outcome.nothing_to_run or outcome.paths or outcome.nested:
-                # bootstrap.detect found no lockfile: no step ran, so the recorded state and the
-                # steps of the last run stay (only paths of this run, e.g. --copy-env, are stored)
+                # bootstrap.detect found no lockfile: no step ran, so the recorded state stays;
+                # but this run is stored (a new run number) with its paths, e.g. --copy-env, so
+                # the recorded steps become empty
                 record = state.record_bootstrap(
                     record["id"],
                     expected=BOOTSTRAPPABLE,
