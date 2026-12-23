@@ -807,7 +807,8 @@ class Remover:
             self.checks.update(new)
             raise self._refuse(
                 "unpushed",
-                f"{self.rid} is no longer merged into {self._base_name()}: it changed after the checks",
+                f"{self.rid} is no longer merged into {self._base_name()}: it changed after the "
+                "checks",
             )
         assert inp.local is not None
         self.head_contained = inp.local.contains(head).pushed
