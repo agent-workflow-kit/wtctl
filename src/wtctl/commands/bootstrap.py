@@ -68,7 +68,7 @@ def run(ctx: Context) -> Result:
         )
         settings = config.repo(record["repo"])
         git = with_filters(git, settings.allow_filters, ctx.gateway, warnings.append)
-        if not a.copy_env and not settings.bootstrap.steps:
+        if not a.copy_env and not settings.bootstrap.steps and not settings.bootstrap.detect:
             warnings.append("no bootstrap steps are configured; only the snapshots were taken")
         try:
             outcome = bootstrapper.run_bootstrap(

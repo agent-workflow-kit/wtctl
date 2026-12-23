@@ -27,7 +27,7 @@ import stat
 from collections.abc import Callable, Collection, Iterator, Mapping, Sequence
 from typing import Any
 
-from . import fsafe, fsafe_child, gateway, removalfs
+from . import bootdetect, fsafe, fsafe_child, gateway, removalfs
 from .errors import WtctlError
 from .hardgit import Git, PorcelainError, parse_status_v2
 from .setupenv import assigns_any
@@ -1121,8 +1121,16 @@ def run_bootstrap(
         results: list[dict[str, Any]] = []
         failed = False
         if run_the_steps:
+            steps = settings.bootstrap.steps
+            if not steps and settings.bootstrap.detect:
+                files = bootdetect.read_root_files(
+                    git, "HEAD", git_dir=wt.admin_dir, work_tree=wt.path
+                )
+                if files is None:
+                    warn("bootstrap.detect: the lockfiles of the worktree could not be read")
+                steps, _ = bootdetect.effective_steps(steps, True, files)
             results, failed = run_steps(
-                settings.bootstrap.steps,
+                steps,
                 env=env,
                 cwd=wt.cwd,
                 mask=sorted(mask_values(config, caller, env)),

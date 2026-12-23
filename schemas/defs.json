@@ -509,6 +509,43 @@
             "description": "Untrusted: a tracked path bootstrap changed; project code chose it."
           },
           "description": "Tracked files changed by bootstrap: reported, not recorded; they count as dirty at removal."
+        },
+        "planned_steps": {
+          "type": "array",
+          "description": "Only in a create --dry-run for a repo with bootstrap.detect: the steps a real create would run, in order (empty when none would: no lockfile matched, auto: false or --no-bootstrap). Absent otherwise.",
+          "items": {
+            "type": "object",
+            "properties": {
+              "argv": {
+                "type": "array",
+                "items": {
+                  "type": "string"
+                },
+                "minItems": 1
+              },
+              "timeout": {
+                "type": "integer",
+                "minimum": 1
+              },
+              "source": {
+                "enum": [
+                  "config",
+                  "detect"
+                ],
+                "description": "config: an explicit bootstrap.steps entry. detect: derived from a lockfile."
+              },
+              "lockfile": {
+                "type": "string",
+                "description": "The lockfile that selected a detect step."
+              }
+            },
+            "additionalProperties": false,
+            "required": [
+              "argv",
+              "timeout",
+              "source"
+            ]
+          }
         }
       },
       "additionalProperties": false,

@@ -17,6 +17,7 @@ from typing import Any
 
 from .. import (
     baselinesvc,
+    bootdetect,
     bootstrapper,
     fsafe,
     gateway,
@@ -1880,6 +1881,17 @@ class Creator:
         run_the_steps = bool(
             self.settings.bootstrap.steps and self.settings.bootstrap.auto and not o.no_bootstrap
         )
+        if (
+            self.settings.bootstrap.detect
+            and not self.settings.bootstrap.steps
+            and self.settings.bootstrap.auto
+            and not o.no_bootstrap
+        ):  # nothing detected: no bootstrap at all (state none), as with no steps
+            cur = self.state.get_record(record["id"]) or record
+            files = bootdetect.read_root_files(
+                self.wgit, "HEAD", git_dir=cur["admin_dir"], work_tree=cur["path"]
+            )
+            run_the_steps = bool(bootdetect.detect(files or set()))
         self._check_setup_start(record, plan, rlease)
         env_failure = self._write_setup_env(record, rlease)
         outcome: bootstrapper.Outcome | None = None
@@ -2063,10 +2075,43 @@ class Creator:
                 },
                 scripts=not self.o.no_bootstrap,
             )
+        boot: dict[str, Any] = {**EMPTY_BOOTSTRAP, "tracked_changes": []}
+        if self.settings.bootstrap.detect:  # additive member, only for a repo that opted in
+            boot["planned_steps"] = self._planned_steps(plan)
         return self._result(
-            obj, plan.action, {**EMPTY_BOOTSTRAP, "tracked_changes": []},
+            obj, plan.action, boot,
             reused=False, human=f"would create {fields['name']} ({plan.action})",
         )  # fmt: skip
+
+    def _planned_steps(self, plan: Plan) -> list[dict[str, Any]]:
+        """The steps a real create would run, for a repo with ``bootstrap.detect``: explicit steps
+        win; else the lockfiles at the root of the start commit (read from the clone, which
+        ``--dry-run`` never changes). Empty when no step would run."""
+        cfg = self.settings.bootstrap
+        if not cfg.auto or self.o.no_bootstrap:
+            return []
+        files: set[str] | None = None
+        if not cfg.steps:
+            if plan.start is not None and clone_has_commit(self.git, self.res.common_dir, plan.start):
+                files = bootdetect.read_root_files(
+                    self.git, plan.start, git_dir=self.res.common_dir, cwd=self.res.clone_path
+                )
+            if files is None:
+                self.warnings.append(
+                    "bootstrap.detect: the lockfiles of the start commit could not be read here; "
+                    "no steps are shown"
+                )
+        steps, found = bootdetect.effective_steps(cfg.steps, True, files)
+        lock = {id(d.step): d.lockfile for d in found}
+        out: list[dict[str, Any]] = []
+        for st in steps:
+            row: dict[str, Any] = {"argv": list(st.argv), "timeout": st.timeout}
+            if id(st) in lock:
+                row.update(source="detect", lockfile=lock[id(st)])
+            else:
+                row["source"] = "config"
+            out.append(row)
+        return out
 
 
 def run(ctx: Context) -> Result:
