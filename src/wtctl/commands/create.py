@@ -391,7 +391,7 @@ class Creator:
         project = self.res.repo.partition("/")[2]
         try:
             return naming.render_path(
-                self.config.worktree_path,
+                self.settings.worktree_path,
                 root=self._worktree_base_dir(),
                 host=host,
                 path=project,
