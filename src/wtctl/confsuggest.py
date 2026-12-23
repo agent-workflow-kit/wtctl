@@ -13,7 +13,7 @@ from .context import Context
 from .errors import UsageError, WtctlError
 from .gitsetup import open_git
 
-HEADER = (
+HEADER: tuple[str, ...] = (
     "## wtctl config suggest: REVIEW BEFORE USE.",
     "## This text is a suggestion. wtctl wrote nothing and enabled nothing.",
     "## To use it, read it, then copy it into your config (config.yaml or a file in config.d/)",
@@ -155,7 +155,7 @@ def _suggest(ctx: Context) -> Suggestion:
         return _exists(repo, f"{repo} (with the clone {other})")
 
     branch = _branch(ctx, where, clone)
-    lines = list(HEADER)
+    lines: list[str] = list(HEADER)
     if origin is None:
         lines.append(
             "## The repo has no 'origin' remote: the entry is a local-mode repo with none."
