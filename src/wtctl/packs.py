@@ -35,6 +35,7 @@ from .config import Config
 from .credentials import (
     NetworkAuth,
     NetworkKind,
+    network_limit,
     prepare_network_auth,
     rejected_token_error,
     run_network_git,
@@ -490,7 +491,13 @@ class _Network:
             )  # fmt: skip
 
         result, outcome = fetch_with_retries(attempt, retries=m.cfg.remove.fetch_retries)
-        err = rejected_token_error(auth, outcome_error(outcome, result))
+        err = rejected_token_error(
+            auth,
+            outcome_error(
+                outcome, result, operation="tree fetch",
+                limit=network_limit(m.cfg, NetworkKind.CLONE),
+            ),
+        )  # fmt: skip
         if err is not None:
             raise err
         if not classify_fetch(result).ok:  # outcome_error above already covers this
