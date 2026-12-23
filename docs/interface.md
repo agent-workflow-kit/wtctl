@@ -1141,7 +1141,7 @@ Every payload carries `tool: "wtctl"`, `hook`, `object_type` (`worktree` or `thr
 
 ## Unattended use
 
-How a hook, a script or an agent with no terminal drives `create` and `remove`. A worktree directory that vanishes is judged by `reconcile` by containment in the local base, not by what was pushed ([Reconcile and adopt in local mode](#reconcile-and-adopt-in-local-mode)). `tests/test_local_e2e.py` runs this flow for a repository with no remote, in local mode, with stdin from `/dev/null`.
+How a hook, a script or an agent with no terminal drives `create` and `remove`. Tested, copy-ready scripts for it are in the [hooks cookbook](hooks.md). A worktree directory that vanishes is judged by `reconcile` by containment in the local base, not by what was pushed ([Reconcile and adopt in local mode](#reconcile-and-adopt-in-local-mode)). `tests/test_local_e2e.py` runs this flow for a repository with no remote, in local mode, with stdin from `/dev/null`.
 
 - **Actor.** Without a TTY and without `--actor` the actor is `auto:unknown`; pass `--actor auto:<name>` so the log and audit records name the caller. An `auto` actor can never use the [human-only](#audit-and-log) flags (`--force`, `--override-escalation`, `--skip-teardown`: exit 2) or commands (`remove` of an adopted record or of a `partial` worktree, `baseline accept`, plain `forget`, a `bootstrap` re-run: exit 13). Do not pass a `human:` actor to get past a refusal; the refusal is the signal to ask a person.
 - **Holder.** `create --holder H` records the caller as a [holder](#records), and `remove --holder H` names the same holder so that the caller's own claim does not block the removal (`held` otherwise). Other holders still block.
