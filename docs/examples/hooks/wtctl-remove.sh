@@ -6,7 +6,8 @@
 #         refused_other, busy or error (docs/interface.md, Hook contract).
 # stderr  on any outcome but removed, one line: "wtctl: <code>: <message> (<reason>)".
 # exit    0 only for removed; otherwise the exit code of wtctl (20 for the three refusals, 12
-#         for busy), or 1 when wtctl ended without a usable answer; 2 for a usage error here.
+#         for busy), or 1 when wtctl ended without a usable answer or exited 0 with an
+#         outcome other than removed (fail closed); 2 for a usage error here.
 #
 # The script runs wtctl once and never retries. A refusal is an answer, not a transient error:
 #   refused_unmerged  merge the branch with git (see wtctl-finish.sh) and run this script
@@ -55,12 +56,21 @@ payload=$(cat) || fail 2 error usage 'cannot read the payload'
 path=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
-    value = json.load(sys.stdin).get(sys.argv[1])
-except (ValueError, AttributeError):
+    data = json.load(sys.stdin)
+    if not isinstance(data, dict):
+        raise ValueError
+except (ValueError, RecursionError):
     sys.exit(3)
+value = data.get(sys.argv[1])
 if isinstance(value, str):
+    # "$(...)" would trim a trailing newline: refuse a newline or NUL anywhere in the value
+    if "\n" in value or "\0" in value:
+        sys.exit(4)
     sys.stdout.write(value)
-' worktree_path) || fail 2 error usage 'the payload is not a JSON object'
+' worktree_path) || case $? in
+    4) fail 2 error usage 'the payload "worktree_path" holds a newline or NUL' ;;
+    *) fail 2 error usage 'the payload is not a JSON object' ;;
+esac
 
 # An absolute path with no newline: a relative one could be read as an option or resolved
 # against the wrong directory.
@@ -75,7 +85,10 @@ esac
 
 outfile=$(mktemp "${TMPDIR:-/tmp}/wtctl-remove.XXXXXX") || fail 1 error internal 'cannot make a temporary file'
 errfile=$(mktemp "${TMPDIR:-/tmp}/wtctl-remove.XXXXXX") || fail 1 error internal 'cannot make a temporary file'
-trap 'rm -f -- "$outfile" "$errfile"' EXIT HUP INT TERM
+trap 'rm -f -- "$outfile" "$errfile"' EXIT
+trap 'exit 143' TERM
+trap 'exit 130' INT
+trap 'exit 129' HUP
 
 status=0
 "${WTCTL_BIN:-wtctl}" remove "$path" --holder "$caller" --actor "auto:$caller" --yes \
@@ -92,10 +105,11 @@ try:
     # success: {"outcome": ...}; failure: {"error": {"outcome": ...}}
     holder = data.get("error", data) if isinstance(data, dict) else None
     value = holder.get("outcome") if isinstance(holder, dict) else None
-except (OSError, ValueError):
+except (OSError, ValueError, TypeError, RecursionError):
     value = None
-sys.stdout.write(value if value in KNOWN else "error")
-' "$outfile") || outcome=error
+# a non-string outcome (a list, a number) is "error", never a crash
+sys.stdout.write(value if isinstance(value, str) and value in KNOWN else "error")
+' "$outfile" 2>/dev/null) || outcome=error
 
 if [ "$status" -eq 0 ] && [ "$outcome" = removed ]; then
     printf 'removed\n'
@@ -104,7 +118,8 @@ fi
 [ "$outcome" != removed ] || outcome=error
 [ "$status" -ne 0 ] || status=1
 
-line=$(head -n 1 "$errfile")
+# One line, with control characters (escape sequences, NUL, DEL) removed before it is echoed.
+line=$(head -n 1 "$errfile" | tr -d '\000-\037\177')
 case $line in
     'wtctl: '*) : ;;
     *) line="wtctl: error: remove ended with exit $status and no error line" ;;

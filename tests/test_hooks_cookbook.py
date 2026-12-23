@@ -243,13 +243,101 @@ def test_create_rejects_hostile_settings(w: World, env: dict[str, str]) -> None:
     assert r.returncode == 2 and r.stdout == "" and r.stderr.startswith("wtctl: usage: ")
 
 
-def test_create_failure_never_prints_the_kept_worktree_on_stdout(w: World) -> None:
-    # exit 12 with a kept worktree: a post-create script that fails is not available without
-    # project setup, so use a bootstrap-free failure: a missing base branch.
+def test_create_failure_ref_not_found_prints_nothing_on_stdout(w: World) -> None:
+    # A bootstrap-free failure with the real CLI: a missing base branch.
     r = w.run(CREATE, {"name": "x", "cwd": str(w.clone)},
               {"WTCTL_HOOK_FROM_HEAD": "1", "WTCTL_HOOK_BASE": "nope"})  # fmt: skip
     assert r.returncode == 12 and r.stdout == ""
     assert r.stderr.startswith("wtctl: ref_not_found: ")
+
+
+def fake_wtctl(w: World, body: str) -> Path:
+    fake = w.tmp / "fake-wtctl"
+    fake.write_text("#!/bin/sh\n" + body)
+    fake.chmod(0o755)
+    return fake
+
+
+def test_create_exit_12_with_a_kept_path_on_wtctl_stdout_prints_nothing(w: World) -> None:
+    # wtctl exits 12 and prints the kept worktree's path on stdout (a failed post-create
+    # script or env-file write); the real CLI cannot get here without project setup, so a
+    # fake wtctl stands in. The script must drop that path.
+    fake = fake_wtctl(
+        w,
+        "echo /path/to/kept\necho 'wtctl: create_failed: post-create failed (kept)' >&2\nexit 12\n",
+    )
+    r = w.run(CREATE, {"name": "x", "cwd": str(w.clone)}, {"WTCTL_BIN": str(fake)})
+    assert r.returncode == 12 and r.stdout == ""
+    assert r.stderr == "wtctl: create_failed: post-create failed (kept)\n"
+
+
+def test_create_twice_with_the_same_name_and_holder_returns_the_same_path(w: World) -> None:
+    first = w.run(CREATE, {"name": "same", "cwd": str(w.clone)})
+    second = w.run(CREATE, {"name": "same", "cwd": str(w.clone)})
+    assert first.returncode == 0 and second.returncode == 0, (first.stderr, second.stderr)
+    assert one_line(first.stdout) == one_line(second.stdout) == str(w.root / "app-same")
+
+
+@pytest.mark.parametrize(
+    "payload",
+    [
+        '{"name": "ok1\\n"}',
+        '{"name": "ok1\\u0000"}',
+        '{"name": "ok1", "cwd": "/tmp\\n"}',
+        '{"name": "ok1", "cwd": "/tmp\\u0000"}',
+        '{"name": "ok1", "cwd": 5}',
+        '{"name": "ok1", "cwd": ""}',
+        '{"name": "ok1", "cwd": null}',
+        '{"name": "ok1", "cwd": ["/tmp"]}',
+    ],
+)
+def test_create_rejects_trailing_newlines_nul_and_a_non_string_cwd(w: World, payload: str) -> None:
+    r = w.run(CREATE, payload)
+    assert r.returncode == 2 and r.stdout == ""
+    assert r.stderr.startswith("wtctl: usage: ") and r.stderr.count("\n") == 1
+    assert not w.root.exists() or not any(w.root.iterdir())
+
+
+def test_create_accepts_a_payload_without_cwd(w: World, monkeypatch: pytest.MonkeyPatch) -> None:
+    # an absent "cwd" stays allowed: the current directory is the repository
+    r = subprocess.run(
+        [str(CREATE)], input='{"name": "nocwd"}', cwd=w.clone, env=w.env,
+        capture_output=True, text=True, timeout=120,
+    )  # fmt: skip
+    assert r.returncode == 0, r.stderr
+    assert one_line(r.stdout) == str(w.root / "app-nocwd")
+
+
+@pytest.mark.parametrize("script", ["create", "remove"])
+def test_a_sigterm_ends_the_script_without_going_on(w: World, script: str) -> None:
+    started = w.tmp / "fake-started"
+    answer = "/path/to/wt" if script == "create" else "{}"
+    fake = fake_wtctl(w, f"touch {started}\nsleep 2\necho '{answer}'\nexit 0\n")
+    payload = (
+        {"name": "x", "cwd": str(w.clone)} if script == "create" else {"worktree_path": "/p/x"}
+    )
+    stdin_file = w.tmp / "sigterm-payload.json"
+    stdin_file.write_text(json.dumps(payload))
+    with stdin_file.open() as stdin:
+        proc = subprocess.Popen(
+            [str(CREATE if script == "create" else REMOVE)],
+            stdin=stdin, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+            env={**w.env, "WTCTL_BIN": str(fake)}, text=True,
+        )  # fmt: skip
+    try:
+        deadline = time.monotonic() + 30
+        while not started.exists():
+            assert time.monotonic() < deadline, "the fake wtctl never started"
+            time.sleep(0.05)
+        proc.terminate()  # the exact pid we started
+        out, _ = proc.communicate(timeout=30)
+    finally:
+        if proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=10)
+    assert proc.returncode == 143
+    assert out == ""
+    assert not list(w.tmp.glob("wtctl-create.*")) and not list(w.tmp.glob("wtctl-remove.*"))
 
 
 # -- remove -----------------------------------------------------------------------------------
@@ -581,3 +669,181 @@ def test_config_suggest_for_a_repo_with_a_remote_gives_clone_and_base_only(w: Wo
     ((repo_id, fields),) = yaml.safe_load("\n".join(lines))["repos"].items()
     assert repo_id == "github.com/example/app"
     assert set(fields) == {"clone", "base"}
+
+
+# -- review round 1: remove hardening ---------------------------------------------------------
+
+
+def test_remove_non_string_outcome_is_an_error_with_a_clean_stderr(w: World) -> None:
+    deep = "[" * 100000
+    for answer in ('{"error": {"outcome": [1]}}', '{"error": {"outcome": {"a": 1}}}', deep):
+        fake = fake_wtctl(
+            w,
+            f"echo 'wtctl: refused: nope (x)' >&2\nprintf '%s' '{answer}'\nexit 20\n",
+        )
+        r = w.remove(w.root / "app-x", {"WTCTL_BIN": str(fake)})
+        assert r.stdout == "error\n", answer[:30]
+        assert r.stderr == "wtctl: refused: nope (x)\n", (answer[:30], r.stderr[:200])
+
+
+def test_remove_strips_control_characters_from_the_error_line(w: World) -> None:
+    fake = fake_wtctl(
+        w,
+        "printf 'wtctl: refused: \\033]0;title\\007red\\033[31m\\177 (x)\\n' >&2\n"
+        'printf \'%s\' \'{"error": {"outcome": "refused_other"}}\'\nexit 20\n',
+    )
+    r = w.remove(w.root / "app-x", {"WTCTL_BIN": str(fake)})
+    assert r.stdout == "refused_other\n"
+    assert r.stderr == "wtctl: refused: ]0;titlered[31m (x)\n"
+
+
+@pytest.mark.parametrize("path", ["/p/feat\\n", "/p/feat\\u0000x"])
+def test_remove_rejects_a_trailing_newline_or_nul_in_the_path(w: World, path: str) -> None:
+    r = w.run(REMOVE, '{"worktree_path": "' + path + '"}')
+    assert r.returncode == 2 and r.stdout == "error\n"
+    assert r.stderr.startswith("wtctl: usage: ") and r.stderr.count("\n") == 1
+
+
+# refused_other is covered with a fake wtctl only (test_remove_maps_the_outcome_member). The real
+# CLI has no cheap case: removing the main clone is not_found, an adopted worktree is
+# confirmation_required, and changing the repo config after create (adding a bootstrap step)
+# still removes cleanly, so repo_config_changed is not reachable that way.
+
+
+# -- review round 1: finish hardening ---------------------------------------------------------
+
+
+def test_finish_uses_the_branch_not_a_tag_of_the_same_name(w: World) -> None:
+    path = w.create("feat")
+    tip = w.commit("work", cwd=path)
+    w.commit("elsewhere")
+    old = w.git("rev-parse", "refs/heads/main~1")
+    w.git("tag", "wt/feat", old)  # a tag named like the branch, pointing elsewhere
+    w.git("tag", "main", old)  # and one named like the base
+    r = finish(w)
+    assert r.returncode == 0, r.stderr
+    merged = one_line(r.stdout)
+    assert w.git("rev-parse", f"{merged}^2") == tip
+    assert w.git("rev-parse", "refs/heads/main") == merged
+
+
+def test_finish_fast_forward_uses_the_branch_not_a_tag(w: World) -> None:
+    path = w.create("feat")
+    tip = w.commit("work", cwd=path)
+    w.git("tag", "wt/feat", w.git("rev-parse", "refs/heads/main"))
+    r = finish(w)
+    assert r.returncode == 0, r.stderr
+    assert w.git("rev-parse", "refs/heads/main") == tip
+
+
+def test_finish_refuses_to_overwrite_an_ignored_file_of_the_main_checkout(w: World) -> None:
+    (w.clone / ".gitignore").write_text("secret.txt\n")
+    w.git("add", ".gitignore")
+    w.git("commit", "-q", "-m", "ignore")
+    path = w.create("feat")
+    (path / "secret.txt").write_text("from the branch")
+    w.git("add", "-f", "secret.txt", cwd=path)
+    w.git("commit", "-q", "-m", "w", cwd=path)
+    (w.clone / "secret.txt").write_text("local only")
+    before = w.git("rev-parse", "refs/heads/main")
+    r = finish(w)
+    assert r.returncode == 20 and r.stdout == ""
+    assert "ignored" in r.stderr and "secret.txt" in r.stderr
+    assert (w.clone / "secret.txt").read_text() == "local only"
+    assert w.git("rev-parse", "refs/heads/main") == before
+
+
+def test_finish_merges_when_the_ignored_file_is_not_in_the_branch(w: World) -> None:
+    (w.clone / ".gitignore").write_text("secret.txt\n")
+    w.git("add", ".gitignore")
+    w.git("commit", "-q", "-m", "ignore")
+    path = w.create("feat")
+    tip = w.commit("work", cwd=path)
+    (w.clone / "secret.txt").write_text("local only")
+    r = finish(w)
+    assert r.returncode == 0, r.stderr
+    assert w.git("rev-parse", "refs/heads/main") == tip == one_line(r.stdout)
+    assert (w.clone / "secret.txt").read_text() == "local only"
+
+
+def test_finish_does_not_run_the_repository_fsmonitor(w: World) -> None:
+    marker = w.tmp / "fsmonitor-ran"
+    hook = w.tmp / "fsmonitor.sh"
+    hook.write_text(f"#!/bin/sh\ntouch {marker}\n")
+    hook.chmod(0o755)
+    w.git("config", "core.fsmonitor", str(hook))
+    path = w.create("feat")
+    w.commit("work", cwd=path)
+    marker.unlink(missing_ok=True)
+    r = finish(w)
+    assert r.returncode == 0, r.stderr
+    assert not marker.exists()
+
+
+def git_shim(w: World, merge_tree: str, version: str | None = None) -> dict[str, str]:
+    """A `git` on PATH that fakes `merge-tree` (and optionally `--version`); all else is real."""
+    real = shutil.which("git", path=w.env["PATH"])
+    assert real is not None
+    shimdir = w.tmp / "gitshim"
+    shimdir.mkdir()
+    shim = shimdir / "git"
+    version_case = (
+        f'    --version) echo "git version {version}"; exit 0 ;;\n' if version is not None else ""
+    )
+    shim.write_text(
+        "#!/bin/sh\n"
+        'for a in "$@"; do\n'
+        '  case "$a" in\n'
+        f"{version_case}"
+        f"    merge-tree) {merge_tree} ;;\n"
+        "  esac\n"
+        "done\n"
+        f'exec "{real}" "$@"\n'
+    )
+    shim.chmod(0o755)
+    return {"PATH": f"{shimdir}{os.pathsep}{w.env['PATH']}"}
+
+
+def diverge(w: World) -> Path:
+    path = w.create("feat")
+    w.commit("work", cwd=path)
+    w.commit("elsewhere")
+    return path
+
+
+def test_finish_a_merge_tree_failure_is_an_error_not_a_conflict(w: World) -> None:
+    diverge(w)
+    shim = git_shim(w, "echo 'fatal: boom' >&2; exit 128")
+    before = w.git("rev-parse", "HEAD")
+    r = subprocess.run(
+        [str(FINISH), str(w.clone), "wt/feat", "main"], env={**w.env, **shim},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 1 and r.stdout == ""
+    assert "boom" in r.stderr and "conflict" not in r.stderr
+    assert w.git("rev-parse", "HEAD") == before
+
+
+def test_finish_a_real_conflict_is_still_exit_21_through_a_merge_tree_status_of_1(
+    w: World,
+) -> None:
+    diverge(w)
+    shim = git_shim(w, "exit 1")
+    r = subprocess.run(
+        [str(FINISH), str(w.clone), "wt/feat", "main"], env={**w.env, **shim},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 21 and "conflict" in r.stderr
+
+
+def test_finish_needs_git_2_38(w: World) -> None:
+    diverge(w)
+    shim = git_shim(w, "exit 0", version="2.37.9")
+    before = w.git("rev-parse", "HEAD")
+    r = subprocess.run(
+        [str(FINISH), str(w.clone), "wt/feat", "main"], env={**w.env, **shim},
+        stdin=subprocess.DEVNULL, capture_output=True, text=True,
+    )  # fmt: skip
+    assert r.returncode == 1 and r.stdout == ""
+    assert "needs git 2.38 or newer (wtctl itself needs 2.34.1)" in r.stderr
+    assert w.git("rev-parse", "HEAD") == before
