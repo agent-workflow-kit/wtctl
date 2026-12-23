@@ -211,3 +211,19 @@ def test_render_path_dot_components_are_still_refused(template: str) -> None:
 def test_render_path_nul_and_newline_keep_their_own_refusal(template: str) -> None:
     with pytest.raises(naming.PathNewlineError):
         _render(template)
+
+
+def test_render_path_accepts_a_255_byte_last_component() -> None:
+    last = "a" * 254 + "n"
+    assert _render("{root}/" + "a" * 254 + "{name}") == "/r/" + last
+
+
+def test_render_path_refuses_a_256_byte_last_component() -> None:
+    with pytest.raises(ValueError, match="255 bytes"):
+        _render("{root}/" + "a" * 255 + "{name}")
+
+
+def test_render_path_refuses_128_two_byte_characters() -> None:
+    # 256 UTF-8 bytes: refused (non-ASCII, and over the limit either way)
+    with pytest.raises(ValueError, match="last path component"):
+        _render("{root}/" + "\u00e9" * 128)
