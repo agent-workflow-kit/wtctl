@@ -37,11 +37,18 @@ def short_root() -> Iterator[Path]:
         shutil.rmtree(root, ignore_errors=True)
 
 
+REMEDY = "or finish with `wtctl remove`"
+CAP = 120  # reconcile's cap on the positions text of the note
+MARGIN = 100  # the short-root tests keep the path well under the cap
+
+
 @pytest.fixture
 def w(short_root: Path, private_home: Path) -> RC:
     world = RC(short_root, private_home).build()
     if os.stat("/dev/shm").st_dev == os.stat(short_root).st_dev:
         pytest.skip("/dev/shm shares the device")
+    # the margin guard: the tests assert `post-commit` survives, so the path must stay uncut
+    assert len(str(world.clone / ".git" / "hooks" / "post-commit")) < MARGIN
     return world
 
 
@@ -77,11 +84,33 @@ def test_the_old_stuck_shape_becomes_partial_and_stays_settled(w: RC, shm: Path)
     assert w.actions(data) == [(rec["id"], "creating", "partial", "abandon_uncomputable_baseline")]
     rep = data["reports"][0]
     assert rep["kind"] == "abandoned" and rep["id"] == rec["id"]
-    assert "post-commit" in rep["message"]
+    assert "post-commit" in rep["message"] and REMEDY in rep["message"]
     row = w.row(rec["id"])
     assert row["state"] == "partial" and "post-commit" in row["last_error"]
+    assert REMEDY in row["last_error"] and "..." not in row["last_error"]
     assert Path(rec["path"], ".git").exists()  # nothing deleted
     assert w.reconciled()["changes"] == []  # converges: no loop in `creating`
+
+
+def test_a_long_world_root_cuts_the_path_tail_but_keeps_the_root_and_the_remedy(
+    short_root: Path, private_home: Path, shm: Path
+) -> None:
+    long_root = short_root.joinpath(*["long-segment-" + "x" * 12] * 6)
+    long_root.mkdir(parents=True)
+    w = RC(long_root, private_home).build()
+    if os.stat("/dev/shm").st_dev == os.stat(long_root).st_dev:
+        pytest.skip("/dev/shm shares the device")
+    rec = old_stuck(w)
+    hook = bad_hook(w, shm)
+    assert len(str(hook)) > CAP  # the path alone is past the cap
+    w.reconciled()
+    note = w.row(rec["id"])["last_error"]
+    prefix = "the repo-config baseline could not be recorded at "
+    assert note.startswith(prefix + str(w.clone)[:40])  # the front of the path is kept
+    where = note[len(prefix) : note.index(": ", len(prefix))]
+    assert where.endswith("...") and len(where) == CAP  # cut at the end, at exactly the cap
+    assert "post-commit" not in where  # the tail is what is lost
+    assert REMEDY in note
 
 
 def test_a_partial_leftover_is_finished_by_a_human_remove(w: RC, shm: Path, capsys) -> None:  # noqa: ANN001
@@ -129,9 +158,9 @@ def test_a_dry_run_reports_what_a_real_run_does(w: RC, shm: Path) -> None:
     bad_hook(w, shm)
     dry = w.reconciled("--dry-run")
     assert w.actions(dry) == [(rec["id"], "creating", "partial", "abandon_uncomputable_baseline")]
-    assert (
-        dry["reports"][0]["kind"] == "abandoned" and "post-commit" in dry["reports"][0]["message"]
-    )
+    assert dry["reports"][0]["kind"] == "abandoned"
+    assert "post-commit" in dry["reports"][0]["message"]
+    assert REMEDY in dry["reports"][0]["message"]
     assert w.row(rec["id"])["state"] == "creating"  # read-only
     real = w.reconciled()
     assert w.actions(real) == w.actions(dry)
