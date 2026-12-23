@@ -83,7 +83,10 @@ class Launcher:
             "XDG_CACHE_HOME": f"{home}/.cache",
             **env,
         }
-        with open(self.w.tmp / f"{tag}.out", "wb") as out, open(self.w.tmp / f"{tag}.err", "wb") as err:
+        with (
+            open(self.w.tmp / f"{tag}.out", "wb") as out,
+            open(self.w.tmp / f"{tag}.err", "wb") as err,
+        ):
             p = subprocess.Popen(
                 [sys.executable, str(self.script), "--config", self.w.config(), "--json",
                  "--actor", "auto:test", *argv],
@@ -129,15 +132,15 @@ def launcher(w: CW) -> Iterator[Launcher]:
 
 
 def records(w: CW) -> list[tuple[str, str, str]]:
-    return [
-        (r["name"], r["state"], r["id"]) for r in w.rows("SELECT name, state, id FROM records")
-    ]
+    return [(r["name"], r["state"], r["id"]) for r in w.rows("SELECT name, state, id FROM records")]
 
 
 # -- (a) two concurrent creates on one clone -------------------------------------------------------
 
 
-def test_the_second_create_waits_for_the_clone_lease_then_succeeds(w: CW, launcher: Launcher) -> None:
+def test_the_second_create_waits_for_the_clone_lease_then_succeeds(
+    w: CW, launcher: Launcher
+) -> None:
     mark, release, probe = w.tmp / "held", w.tmp / "release", w.tmp / "asked"
     a = launcher.start("a", "create", "--repo", REPO, "--name", "first",
                        HOLD_MARK=str(mark), HOLD_RELEASE=str(release))  # fmt: skip
@@ -202,7 +205,9 @@ def test_the_same_name_with_another_holder_is_refused_path_exists(w: CW, capsys)
     first = w.create(capsys, "--name", "again", "--holder", "h1", "--no-bootstrap")
     rid = first.json()["record"]["id"]
     for holder in (["--holder", "h2"], []):
-        err = refused(w.create(capsys, "--name", "again", *holder, "--no-bootstrap"), 20, "path_exists")
+        err = refused(
+            w.create(capsys, "--name", "again", *holder, "--no-bootstrap"), 20, "path_exists"
+        )
         assert err["holder_id"] == rid
     assert w.count("records") == 1
 
@@ -212,7 +217,9 @@ def test_the_same_branch_with_another_holder_is_refused_branch_in_use(w: CW, cap
     assert first.code == 0, (first.out, first.err)
     rid = first.json()["record"]["id"]
     err = refused(
-        w.create(capsys, "--branch", "local-b", "--holder", "h2", "--no-bootstrap"), 20, "branch_in_use"
+        w.create(capsys, "--branch", "local-b", "--holder", "h2", "--no-bootstrap"),
+        20,
+        "branch_in_use",
     )
     assert err["holder_id"] == rid
     again = w.create(capsys, "--branch", "local-b", "--holder", "h1", "--no-bootstrap")
@@ -220,7 +227,7 @@ def test_the_same_branch_with_another_holder_is_refused_branch_in_use(w: CW, cap
     assert again.json()["record"]["id"] == rid
 
 
-# -- (e) a caller ended by SIGTERM does not leave its lease held --------------------------------------
+# -- (e) a caller ended by SIGTERM does not leave its lease held ----------------------
 
 
 def test_a_caller_ended_by_sigterm_inside_create_does_not_block_the_next_call(
