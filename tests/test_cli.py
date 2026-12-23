@@ -21,6 +21,7 @@ SHA = "a" * 40
 MINIMAL: dict[str, list[str]] = {
     "create": ["create", "--repo", "example.com/o/r"],
     "list": ["list"],
+    "config_suggest": ["config", "suggest"],
     "browse": ["browse"],
     "show": ["show", SID],
     "status": ["status", SID],
