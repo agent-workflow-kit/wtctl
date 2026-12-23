@@ -112,7 +112,7 @@
     "lease_wait": {
       "type": "string",
       "pattern": "^[1-9][0-9]*[smhdw]$",
-      "description": "How long a command waits for a held lease before busy (exit 12) or already_running.",
+      "description": "How long a command waits for a held lease before busy (exit 12) or already_running. At most 52w (the pattern cannot express the cap; wtctl rejects a larger value as config_invalid).",
       "default": "10m"
     },
     "hosts": {

@@ -59,6 +59,21 @@ def _expand_dir(value: str) -> str:
 
 Dir = Annotated[StrictStr, StringConstraints(min_length=1), AfterValidator(_expand_dir)]
 Duration = Annotated[StrictStr, StringConstraints(pattern=r"^[1-9][0-9]*[smhdw]\Z")]
+MAX_LEASE_WAIT_S = 52 * 604800  # `lease_wait`, `WTCTL_LEASE_WAIT` and `--lease-wait`: at most 52w
+
+
+def _lease_wait_capped(value: str) -> str:
+    """The pattern already held; reject a value that would overflow the lease deadline."""
+    try:
+        seconds = parse_duration(value)
+    except ValueError:  # more digits than Python's int limit: valid grammar, absurdly large
+        seconds = MAX_LEASE_WAIT_S + 1
+    if seconds > MAX_LEASE_WAIT_S:
+        raise ValueError("must be at most 52w")
+    return value
+
+
+LeaseWait = Annotated[Duration, AfterValidator(_lease_wait_capped)]
 EnvName = Annotated[StrictStr, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*\Z")]
 FilterName = Annotated[StrictStr, StringConstraints(pattern=r"^[A-Za-z0-9._-]+\Z")]
 NonEmpty = Annotated[StrictStr, StringConstraints(min_length=1)]
@@ -302,7 +317,7 @@ class Config(_Model):
     clone_root: Dir | None = None
     network_timeout: Duration = "120s"
     clone_timeout: Duration = "30m"
-    lease_wait: Duration = "10m"
+    lease_wait: LeaseWait = "10m"
     hosts: dict[HostKey, HostConfig] = Field(default_factory=dict)
     create: CreateGlobal = Field(default_factory=CreateGlobal)
     baseline: BaselineCfg = Field(default_factory=BaselineCfg)
