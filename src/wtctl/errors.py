@@ -52,6 +52,7 @@ FIELDS = frozenset(
         "decision_ids",
         "candidates",
         "details",
+        "outcome",
     }
 )
 
@@ -74,6 +75,22 @@ REFUSAL_REASONS = frozenset(
         "teardown",
     }
 )
+
+# Outcome classes of `remove` for a non-interactive caller (docs/interface.md, Hook contract).
+_UNMERGED_REASONS = frozenset({"unmerged", "unpushed"})
+_IN_USE_REASONS = frozenset({"in_use", "held", "locked", "dirty", "teardown"})
+
+
+def remove_outcome(code: str, reason: str | None = None) -> str:
+    """The outcome class of a failed ``remove``: a refusal by its reason, ``busy``, else ``error``.
+    A reason outside the sets above is ``refused_other``, so a new reason never reads as unmerged
+    or in use by accident."""
+    if code == "refused":
+        if reason in _UNMERGED_REASONS:
+            return "refused_unmerged"
+        return "refused_in_use" if reason in _IN_USE_REASONS else "refused_other"
+    return "busy" if code == "busy" else "error"
+
 
 # `details.warnings` of bootstrap_failed (schemas/cli/error.json): bounded in count and length.
 WARNINGS_MAX = 50

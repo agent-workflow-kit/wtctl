@@ -41,6 +41,10 @@
         },
         "ignored_deletions": {
           "$ref": "../defs.json#/$defs/ignored_deletions"
+        },
+        "outcome": {
+          "const": "removed",
+          "description": "The outcome class (additive; docs/interface.md, Hook contract): always removed here."
         }
       },
       "additionalProperties": false,
@@ -50,7 +54,8 @@
         "overridden",
         "branch_deleted",
         "branch_kept_reason",
-        "warnings"
+        "warnings",
+        "outcome"
       ],
       "allOf": [
         {

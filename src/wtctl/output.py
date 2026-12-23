@@ -53,11 +53,31 @@ def render_json(data: Any) -> str:
     return json.dumps(data, separators=(",", ":"), sort_keys=False, allow_nan=False)
 
 
+# The error line on stderr (docs/interface.md, Hook contract): at most this many characters.
+ERROR_LINE_MAX = 256
+
+
+def error_line(err: WtctlError) -> str:
+    """``wtctl: <code>: <message> (<reason>)``: one line of at most ``ERROR_LINE_MAX`` characters,
+    the message escaped and, when too long, cut with ``...`` (never the code or the reason)."""
+    reason = err.fields.get("reason")
+    suffix = f" ({escape_control(str(reason))})" if reason else ""
+    prefix = f"wtctl: {err.code}: "
+    budget = ERROR_LINE_MAX - len(prefix) - len(suffix)
+    parts = [_escape_char(ch) for ch in err.message]
+    if sum(map(len, parts)) > budget:
+        parts, used = [], 0
+        for ch in err.message:
+            piece = _escape_char(ch)
+            if used + len(piece) > budget - 3:
+                break
+            parts.append(piece)
+            used += len(piece)
+        parts.append("...")
+    return prefix + "".join(parts) + suffix
+
+
 def render_error(err: WtctlError, *, as_json: bool) -> tuple[str, str]:
     """Return ``(stdout, stderr)`` text for an error: the object on stdout only with ``--json``."""
-    message = escape_control(err.message)
-    reason = err.fields.get("reason")
-    if reason:
-        message = f"{message} ({escape_control(str(reason))})"
-    stderr = f"wtctl: error: {message}\n"
+    stderr = error_line(err) + "\n"
     return (render_json(err.to_object()), stderr) if as_json else ("", stderr)

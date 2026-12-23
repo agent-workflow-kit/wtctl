@@ -58,7 +58,7 @@ def test_render_error_json_golden() -> None:
 def test_render_error_human_has_no_stdout() -> None:
     out, errtext = render_error(WtctlError("not_found", "no such record"), as_json=False)
     assert out == ""
-    assert errtext.strip() == "wtctl: error: no such record"
+    assert errtext.strip() == "wtctl: not_found: no such record"
 
 
 def test_escape_astral_code_points_use_eight_digits() -> None:

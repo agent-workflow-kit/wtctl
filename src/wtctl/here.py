@@ -269,8 +269,14 @@ def _from_origin(ctx: Context, common: str) -> str | None:
     values = [v for v in r.stdout.split(b"\0") if v]
     if r.returncode != 0 or len(values) != 1:
         return None
+    return _id_from_origin(ctx, values[0])
+
+
+def _id_from_origin(ctx: Context, value: bytes) -> str | None:
+    """The repo id of one ``remote.origin.url`` value: its normalized form, else the one
+    configured repo whose clone_url matches; None when neither gives an id."""
     try:
-        raw = values[0].decode("utf-8")
+        raw = value.decode("utf-8")
     except UnicodeDecodeError:
         return None
     stripped = urls.strip_userinfo(raw)
@@ -323,3 +329,31 @@ def same_clone(found: Found, clone_path: str) -> bool:
     """Whether clone resolution found the clone the caller stands in."""
     common = clone_common(clone_path)
     return common is not None and _same(found.common, common)
+
+
+Where = _Where
+
+
+def find_checkout(cwd: str) -> Where:
+    """The checkout ``cwd`` is in, by the reading of ``create --here`` (exit 10 when none)."""
+    return _find(cwd)
+
+
+def id_from_origin(ctx: Context, value: bytes) -> str | None:
+    """See ``_id_from_origin`` (shared with ``config suggest``)."""
+    return _id_from_origin(ctx, value)
+
+
+def origin_urls(ctx: Context, common: str) -> list[bytes] | None:
+    """The values of ``remote.origin.url`` of the clone (a hardened ``git config`` read, no
+    includes); empty values are kept; None when the read failed."""
+    git = open_git(ctx.config, ctx.gateway)
+    r = git.run(
+        ["config", "--no-includes", "-z", "--get-all", "remote.origin.url"],
+        git_dir=common,
+        timeout=60,
+    )
+    if r.timed_out or r.returncode not in (0, 1):
+        return None
+    values = r.stdout.split(b"\0")
+    return values[:-1] if values[-1] == b"" else values  # -z ends each value with NUL
