@@ -33,8 +33,6 @@ def _actor_arg(value: str) -> str:
     return value
 
 
-
-
 def _lease_wait_arg(value: str) -> int:
     try:
         seconds = parse_duration(value, flag="--lease-wait")

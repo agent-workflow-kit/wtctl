@@ -1134,4 +1134,3 @@ def test_over_cap_env_is_rejected_even_when_the_flag_would_override(
     """The flag wins at runtime, but a bad lower-precedence value is still an error."""
     monkeypatch.setenv("WTCTL_LEASE_WAIT", "99999999999w")
     invalid(None)
-
