@@ -25,6 +25,9 @@ REAL_HOME = ENV_SNAPSHOT.get("HOME", "")
 
 DEFAULT_PUSH_PREFIX = "wtctl-live-"
 DEFAULT_GITHUB_TOKEN_COMMAND = ("gh", "auth", "token", "--hostname", "{host}")
+# glab 1.141 has no ``auth token``; ``config get token`` prints the stored token (an empty
+# stdout, exit 0, when none is stored for the host).
+DEFAULT_GITLAB_TOKEN_COMMAND = ("glab", "config", "get", "token", "--host", "{host}")
 
 
 @dataclass(frozen=True)
@@ -45,7 +48,9 @@ class Forge:
 
 
 GITHUB = Forge("github", "github.com", "gh", "GH_CONFIG_DIR", "gh", DEFAULT_GITHUB_TOKEN_COMMAND)
-GITLAB = Forge("gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", None)
+GITLAB = Forge(
+    "gitlab", "gitlab.com", "glab", "GLAB_CONFIG_DIR", "glab-cli", DEFAULT_GITLAB_TOKEN_COMMAND
+)
 FORGES: dict[str, Forge] = {GITHUB.key: GITHUB, GITLAB.key: GITLAB}
 
 
@@ -89,7 +94,7 @@ def _forge_vars() -> list[EnvVar]:
             ),
             EnvVar(
                 f.var("TOKEN_COMMAND"),
-                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory ({'default: gh auth token --hostname {host}' if f.key == 'github' else 'required for the token_command test'}); gh and glab may only run `auth token`",
+                f"optional JSON argv printing a token for {f.host}, run with only HOME and the config directory (default: {' '.join(f.default_token_command or ())}); gh and glab (bare name) may only print the token (`auth token`, glab: `config get token`)",
             ),
             EnvVar(
                 f.var("CONFIG_DIR"),
@@ -123,8 +128,11 @@ _RESERVED_ENV_RE = re.compile(
 ALLOWED_TOKEN_COMMAND_CLIS = frozenset({"gh", "glab"})
 # Programs that run whatever they are given: never a token command (``sh -c ...`` and the like).
 REFUSED_TOKEN_COMMAND_PROGRAMS = frozenset(
-    {"sh", "bash", "zsh", "dash", "env", "xargs", "perl", "ruby", "node", "busybox"}
-)
+    {
+        "sh", "bash", "zsh", "dash", "env", "xargs", "perl", "ruby", "node", "busybox",
+        "pwsh", "powershell", "cmd",
+    }
+)  # fmt: skip
 
 
 def getenv(name: str, environ: Mapping[str, str] | None = None) -> str | None:
@@ -189,16 +197,60 @@ def token_command(forge: Forge, environ: Mapping[str, str] | None = None) -> lis
     return list(data)
 
 
+_TOKEN_HOST = re.compile(r"[A-Za-z0-9][A-Za-z0-9.-]*")
+
+
+def _program_name(argv0: str) -> str:
+    """The program's name, lowercased, without a directory or a trailing ``.exe``."""
+    name = argv0.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    return name.removesuffix(".exe")
+
+
+def _is_near_miss_of_a_forge_cli(argv0: str) -> bool:
+    """Whether the name only resolves to ``gh``/``glab`` because the OS ignores trailing dots,
+    spaces or repeated ``.exe`` (``glab.``, ``glab ``, ``gh.exe.exe``)."""
+    raw = argv0.replace("\\", "/").rsplit("/", 1)[-1].lower()
+    name = raw
+    while True:
+        stripped = name.rstrip(" .").removesuffix(".exe")
+        if stripped == name:
+            break
+        name = stripped
+    return name in ALLOWED_TOKEN_COMMAND_CLIS and raw not in {name, name + ".exe"}
+
+
+def _valid_token_host(value: str) -> bool:
+    return value == "{host}" or _TOKEN_HOST.fullmatch(value) is not None
+
+
 def token_command_is_read_only(argv: list[str]) -> bool:
-    """A forge CLI may only run ``auth token``: nothing else of ``gh`` or ``glab`` is ever run
-    with the maintainer's credentials. Shells, interpreters and wrappers that run an arbitrary
-    program (``sh``, ``env``, ``xargs``, ``python*``, ...) are refused outright."""
-    program = os.path.basename(argv[0])
+    """Whether ``argv`` may be run with the maintainer's credentials. ``gh`` and ``glab`` must
+    be given as a bare name (no directory) and may only print the token, in exactly one of:
+    ``gh auth token [--hostname H]``, ``glab auth token [--host H]`` or
+    ``glab config get token [--host H]``, with ``H`` either ``{host}`` or a plain host name.
+    Shells, interpreters and wrappers that run an arbitrary program (``sh``, ``env``,
+    ``xargs``, ``python*``, ...) are refused outright, whatever the case or ``.exe`` suffix.
+    Any other program (a password manager's ``show``) is not vetted."""
+    program = _program_name(argv[0])
+    if _is_near_miss_of_a_forge_cli(argv[0]):
+        return False
     if program in REFUSED_TOKEN_COMMAND_PROGRAMS or program.startswith("python"):
         return False
-    if program in ALLOWED_TOKEN_COMMAND_CLIS:
-        return argv[1:3] == ["auth", "token"]
-    return True
+    if program not in ALLOWED_TOKEN_COMMAND_CLIS:
+        return True
+    if "/" in argv[0] or "\\" in argv[0]:
+        return False
+    rest = argv[1:]
+    flag = "--hostname" if program == "gh" else "--host"
+    forms = [["auth", "token"]]
+    if program == "glab":
+        forms.append(["config", "get", "token"])
+    for form in forms:
+        if rest == form:
+            return True
+        if len(rest) == len(form) + 2 and rest[:-2] == form and rest[-2] == flag:
+            return _valid_token_host(rest[-1])
+    return False
 
 
 def config_dir(forge: Forge, environ: Mapping[str, str] | None = None) -> str | None:
@@ -306,7 +358,7 @@ def unmet(
         if argv is None:
             return (
                 f"set {forge.var('TOKEN_COMMAND')} to a JSON argv "
-                "(gh and glab may only run `auth token`)"
+                "(gh and glab may only print the token: `auth token`, glab `config get token`)"
             )
         if not which(argv[0]):
             return f"the {argv[0]} binary is not on PATH"

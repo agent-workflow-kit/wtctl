@@ -61,9 +61,10 @@ def test_port_443_still_gets_the_token(key: str, tmp_path: Path) -> None:
 
 @pytest.mark.parametrize("key", COMMAND)
 def test_token_command_with_the_forge_cli(key: str, tmp_path: Path) -> None:
-    """``token_command`` running the forge's own CLI (``gh`` or ``glab``, ``auth token`` only)
-    yields a token the forge accepts. The command runs with only HOME and the config directory
-    (no keyring, ``GH_TOKEN`` or session bus); one that prints nothing there skips the test."""
+    """``token_command`` running the forge's own CLI (``gh`` or ``glab``; token-printing forge
+    CLI commands only) yields a token the forge accepts. The command runs with only HOME and
+    the config directory (no keyring, ``GH_TOKEN`` or session bus); one that prints nothing
+    there skips the test."""
     forge = FORGES[key]
     w = worlds.private_world(tmp_path, forge, mode="command")
     try:

@@ -95,8 +95,8 @@ suite sets itself (`HOME`, `PATH`, `XDG_*`, `GIT_*`, `SSH_*`, `WTCTL_*`, `LC_*`,
 | `WTCTL_LIVE_GITLAB_PRIVATE_REPO` | private | private repository on gitlab.com |
 | `WTCTL_LIVE_GITHUB_TOKEN_ENV` | private | name of the variable holding a github.com read token |
 | `WTCTL_LIVE_GITLAB_TOKEN_ENV` | private | name of the variable holding a gitlab.com read token |
-| `WTCTL_LIVE_GITHUB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["gh","auth","token","--hostname","{host}"]`; `gh` and `glab` may only run `auth token` |
-| `WTCTL_LIVE_GITLAB_TOKEN_COMMAND` | token command | JSON argv printing a gitlab.com token (no default: depends on your `glab`) |
+| `WTCTL_LIVE_GITHUB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["gh","auth","token","--hostname","{host}"]`; `gh` and `glab` (bare name) may only print the token, in the forms listed below |
+| `WTCTL_LIVE_GITLAB_TOKEN_COMMAND` | token command (optional) | JSON argv, default `["glab","config","get","token","--host","{host}"]` (checked with `glab` 1.141.0, which has no `auth token`; it prints nothing, exit 0, when no token is stored in the config file, so the test skips; a token held in the OS keyring prints nothing too, so use plaintext config storage or `WTCTL_LIVE_GITLAB_TOKEN_ENV`; older glab versions untested) |
 | `WTCTL_LIVE_GITHUB_CONFIG_DIR` | token command (optional) | `gh` config directory handed to the command as `GH_CONFIG_DIR` (default: `$XDG_CONFIG_HOME/gh`, when it exists) |
 | `WTCTL_LIVE_GITLAB_CONFIG_DIR` | token command (optional) | the same for `glab` (`GLAB_CONFIG_DIR`; default `$XDG_CONFIG_HOME/glab-cli`) |
 | `WTCTL_LIVE_GITHUB_PUSH_REPO` | push | disposable repository on github.com |
@@ -121,9 +121,14 @@ wtctl itself. It must print the token under those conditions; if it prints nothi
 skipped with a message saying so. Its output is scrubbed from everything a test prints and scanned
 for in every file the run wrote.
 
-A forge CLI token command may only be `gh auth token` or `glab auth token` style (anything else
-of `gh` or `glab` is refused), and shells, interpreters and wrappers (`sh`, `bash`, `zsh`, `dash`,
-`env`, `xargs`, `python*`, `perl`, `ruby`, `node`, `busybox`) are refused. The remaining limit:
+A forge CLI token command must name `gh` or `glab` as a bare program name (no directory; a
+path-qualified one is refused; case and a trailing `.exe` are ignored) and may only be one of
+these exact forms, where `H` is `{host}` or a plain host name: `gh auth token [--hostname H]`,
+`glab auth token [--host H]` or `glab config get token [--host H]`. Anything else of `gh` or
+`glab` is refused. `glab auth token` exists only on glab versions that have it: 1.141.0 does not
+(use `glab config get token`); it is accepted for older or newer glab, unverified. Shells,
+interpreters and wrappers (`sh`, `bash`, `zsh`, `dash`, `env`, `xargs`, `python*`, `perl`,
+`ruby`, `node`, `busybox`) are refused. The remaining limit:
 the command runs with your real CLI config directory, so use only read commands of that kind (a
 password-manager `show` command, say); the suite cannot vet an arbitrary program.
 
@@ -148,7 +153,7 @@ D33, D46).
 | `test_a_private_repository_without_a_token_is_auth_required` | private | no token: `auth_required`, no prompt |
 | `test_a_rejected_token_says_so_and_does_not_fall_back` | private | a made-up token is refused with `auth_required` and the message says the token was rejected |
 | `test_port_443_still_gets_the_token` | private | the private repository is read through a `:443` URL, so real git matched the host-scoped header |
-| `test_token_command_with_the_forge_cli` | private, `gh` or `glab` | `token_command` (`auth token` only) yields a token the forge accepts; skipped when the command prints nothing in the scratch environment |
+| `test_token_command_with_the_forge_cli` | private, `gh` or `glab` | `token_command` (token-printing forge CLI commands only) yields a token the forge accepts; skipped when the command prints nothing in the scratch environment |
 | `test_fast_forward_push_from_a_shallow_throwaway` (push) | push repo and write token | F1: create and fast-forward push from depth 50 and depth 1 to a real branch, branch deleted afterwards (an existing branch of that name fails the test untouched); no `shallow update not allowed` |
 | `test_lfs_is_smudged_when_allowed_and_a_pointer_otherwise` (lfs) | lfs, `git-lfs` | `create.allow_filters: [lfs]` smudges (anonymously, public repository), no honored driver leaves the pointer; the `create` warnings go in the failure message; the worktree's `status` is a manual note for the false-`dirty` question (design.md, Still to verify) |
 | `test_planted_lfs_transfer_keys_are_refused` | lfs, `git-lfs` | `lfs.url` and `lfs.customtransfer.*` in the clone give `unsafe_repo_config` |
