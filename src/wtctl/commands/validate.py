@@ -168,7 +168,7 @@ def _check_setup(ctx: Context, git_bin: str) -> list[dict[str, str]]:
                 head,
                 settings,
                 token_envs=cfg.token_envs,
-                lease_wait_s=cfg.lease_wait_s,
+                lease_wait_s=cfg.declared_lease_wait_s,
             )
             if loaded is not None and loaded.declaration.variables:
                 main = setupenv.read_declared(os.path.realpath(rc.clone), loaded.declaration)

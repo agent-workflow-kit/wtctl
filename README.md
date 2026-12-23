@@ -50,7 +50,7 @@ wtctl create --throwaway --repo <id> --ref SHA [--source auto|local|remote] [--d
              [--hook NAME=CMD]... [--override-escalation]
 wtctl list [--repo <id>] [--label k=v]... [--throwaways | --worktrees] [--older-than D] [--state S]... [--all]
 wtctl show <id|path>
-wtctl status <id|path> [--merged-head SHA] [--holder H]
+wtctl status <id|path> [--merged-head SHA] [--holder H] [--no-refresh]
 wtctl browse [--repo <id>] [--label k=v]... [--throwaways | --worktrees] [--older-than D] [--state S]... [--all]
 wtctl remove <id|path> [--merged-head SHA] [--keep-branch] [--holder H] [--force] [--yes] [--wait-idle DURATION]
              [--hook NAME=CMD]... [--override-escalation]
@@ -71,7 +71,7 @@ wtctl cron install [--env-file FILE]
 wtctl cron uninstall
 ```
 
-Global flags: `--json`, `--config`, `--verbose`, `--quiet`, `--dry-run`, `--yes`, `--actor`, `--decision-id`, `--version`. The full grammar of every command is in [Commands](docs/interface.md#commands).
+Global flags: `--json`, `--config`, `--verbose`, `--quiet`, `--dry-run`, `--yes`, `--lease-wait`, `--actor`, `--decision-id`, `--version`. The full grammar of every command is in [Commands](docs/interface.md#commands).
 
 ## Exit codes
 

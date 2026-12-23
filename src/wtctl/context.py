@@ -114,7 +114,11 @@ class Context:
     @cached_property
     def config(self) -> Any:
         """The validated configuration, loaded on first use (a seam, see ``Runtime``)."""
-        return self.runtime.config_loader(self.config_path)
+        config = self.runtime.config_loader(self.config_path)
+        flag = getattr(self.args, "lease_wait", None)  # --lease-wait beats env and config
+        if flag is not None:
+            config.set_lease_wait_flag(flag)
+        return config
 
     @cached_property
     def state(self) -> Any:
