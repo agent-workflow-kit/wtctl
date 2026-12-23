@@ -83,7 +83,13 @@ def _failed(stderr: str, rc: int = 128, **kw: Any) -> Any:
 def _error_from(r: Any, code: str = "fetch_failed") -> Any:
     from wtctl.hardgit import classify_fetch, outcome_error
 
-    return outcome_error(classify_fetch(r), r, failure_code=code)
+    return outcome_error(
+        classify_fetch(r),
+        r,
+        failure_code=code,
+        operation="mirror refresh",
+        limit=("network_timeout", 120),
+    )
 
 
 def _error(stderr: str, code: str = "fetch_failed", rc: int = 128, **kw: Any) -> Any:
@@ -118,7 +124,13 @@ def test_a_clone_refusal_carries_the_id_too(code: str) -> None:
 
 def test_a_timeout_wins_over_an_fsck_line() -> None:
     err = _error(ID_LINE, timed_out=True)
-    assert err.fields["details"] == {"cause": "timeout"}
+    assert err.fields["details"] == {
+        "cause": "timeout",
+        "operation": "mirror refresh",
+        "limit_setting": "network_timeout",
+        "limit_seconds": 120,
+    }
+    assert "fsck" not in err.message
 
 
 def test_a_network_failure_has_no_fsck_members() -> None:

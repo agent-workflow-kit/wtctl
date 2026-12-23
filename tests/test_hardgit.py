@@ -5,6 +5,7 @@ from __future__ import annotations
 import os
 import sys
 from pathlib import Path
+from typing import Any
 
 import pytest
 
@@ -26,6 +27,8 @@ from wtctl.hardgit import (
     parse_status_v2,
     parse_worktree_list,
 )
+
+NOLIM: dict[str, Any] = {"operation": "mirror refresh", "limit": ("network_timeout", 120)}
 
 
 def res(code: int, err: str = "", out: bytes = b"", timed_out: bool = False) -> GitResult:
@@ -421,22 +424,39 @@ def test_lock_contention_is_retried_then_fails() -> None:
 
 
 def test_outcome_errors_map_to_codes_and_causes() -> None:
-    assert outcome_error(classify_fetch(res(0)), res(0)) is None
-    e = outcome_error(classify_fetch(res(128, "terminal prompts disabled")), res(128))
+    assert outcome_error(classify_fetch(res(0)), res(0), **NOLIM) is None
+    e = outcome_error(classify_fetch(res(128, "terminal prompts disabled")), res(128), **NOLIM)
     assert e is not None and e.code == "auth_required"
     t = res(-9, timed_out=True)
-    e = outcome_error(classify_fetch(t), t)
-    assert (
-        e is not None and e.code == "fetch_failed" and e.fields["details"] == {"cause": "timeout"}
+    with pytest.raises(TypeError):  # a timeout can never be bare: both arguments are required
+        outcome_error(classify_fetch(t), t)  # type: ignore[call-arg]
+    e = outcome_error(
+        classify_fetch(t), t, failure_code="clone_failed",
+        operation="clone", limit=("clone_timeout", 9),
+    )  # fmt: skip
+    assert e is not None and e.code == "clone_failed"
+    assert e.fields["details"]["cause"] == "timeout"
+    e = outcome_error(
+        classify_fetch(t), t, operation="mirror refresh", limit=("network_timeout", 120)
     )
-    e = outcome_error(classify_fetch(t), t, failure_code="clone_failed")
+    assert e is not None and e.code == "fetch_failed" and e.exit_code == 12
+    assert e.fields["details"] == {
+        "cause": "timeout",
+        "operation": "mirror refresh",
+        "limit_setting": "network_timeout",
+        "limit_seconds": 120,
+    }
     assert (
-        e is not None and e.code == "clone_failed" and e.fields["details"] == {"cause": "timeout"}
+        e.message == "git failed (mirror refresh timed out after the network_timeout limit of 120s)"
     )
+    # the operation and limit never reach a failure that is not a timeout
+    x = res(128, "fatal: boom")
+    e = outcome_error(classify_fetch(x), x, operation="clone", limit=("clone_timeout", 9))
+    assert e is not None and "details" not in e.fields and "clone" not in e.message
     p = res(0, "error: x")
-    e = outcome_error(classify_fetch(p), p)
+    e = outcome_error(classify_fetch(p), p, **NOLIM)
     assert e is not None and e.fields["details"] == {"cause": "prune_incomplete"}
-    e = outcome_error(classify_fetch(p), p, failure_code="clone_failed")
+    e = outcome_error(classify_fetch(p), p, failure_code="clone_failed", **NOLIM)
     assert e is not None and "details" not in e.fields
     for text, cause in (
         ("fatal: repository 'https://h/a.git/' not found", "repository_not_found"),
@@ -448,9 +468,9 @@ def test_outcome_errors_map_to_codes_and_causes() -> None:
     ):
         r = res(128, text)
         for code in ("fetch_failed", "clone_failed"):
-            e = outcome_error(classify_fetch(r), r, failure_code=code)
+            e = outcome_error(classify_fetch(r), r, failure_code=code, **NOLIM)
             assert e is not None and e.code == code and e.fields["details"] == {"cause": cause}
-    e = outcome_error(classify_fetch(res(1, "x")), res(1, "x"))
+    e = outcome_error(classify_fetch(res(1, "x")), res(1, "x"), **NOLIM)
     assert e is not None and e.code == "fetch_failed"
 
 
@@ -849,7 +869,7 @@ def test_process_pointing_at_a_missing_binary_stays_blanked(
 def test_prune_incomplete_message_uses_the_first_error_line() -> None:
     err = "error: could not delete reference refs/heads/gone: locked\nFrom x\n - [deleted] gone\n"
     r = res(0, err)
-    e = outcome_error(classify_fetch(r), r)
+    e = outcome_error(classify_fetch(r), r, **NOLIM)
     assert e is not None and "could not delete reference" in e.message
     assert e.fields["details"] == {"cause": "prune_incomplete"}
 
@@ -892,7 +912,7 @@ def test_prune_blocked_by_packed_refs_lock_in_real_git(
     assert r.returncode in (0, 1) and "error:" in r.err
     outcome = classify_fetch(r)
     assert (outcome.kind, outcome.cause) == (FetchKind.FAILED, "prune_incomplete")
-    e = outcome_error(outcome, r)
+    e = outcome_error(outcome, r, **NOLIM)
     assert e is not None and "could not delete reference" in e.message
 
 
@@ -934,7 +954,7 @@ def test_the_message_line_is_not_split_on_odd_breaks(brk: str) -> None:
     forged = "fatal: unable to access 'http://forged/': The requested URL returned error: 429"
     err = "remote: hi" + brk + forged + "\n" + HTTP_ERR + "429\n" + NO_READ
     r = res(128, err)
-    e = outcome_error(classify_fetch(r), r)
+    e = outcome_error(classify_fetch(r), r, **NOLIM)
     assert e is not None and e.message == f"git failed ({HTTP_ERR}429)"
 
 
@@ -973,7 +993,7 @@ def test_a_transport_failure_message_is_the_matching_line(stderr: str, matching:
     r = res(128, stderr)
     outcome = classify_fetch(r)
     assert outcome.cause in TRANSPORT_CAUSES
-    e = outcome_error(outcome, r)
+    e = outcome_error(outcome, r, **NOLIM)
     assert e is not None and e.message == f"git failed ({matching})"
 
 

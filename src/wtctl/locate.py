@@ -32,6 +32,7 @@ from . import urls
 from .credentials import (
     NetworkAuth,
     NetworkKind,
+    network_limit,
     prepare_network_auth,
     rejected_token_error,
     run_network_git,
@@ -845,8 +846,12 @@ class Resolver:
                 private_dir=p,
             )  # fmt: skip
         err = rejected_token_error(
-            auth, outcome_error(classify_fetch(r), r, failure_code="clone_failed")
-        )
+            auth,
+            outcome_error(
+                classify_fetch(r), r, failure_code="clone_failed", operation="clone",
+                limit=network_limit(self.config, NetworkKind.CLONE),
+            ),
+        )  # fmt: skip
         if err is not None:
             raise err
 

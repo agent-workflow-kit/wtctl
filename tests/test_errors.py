@@ -211,6 +211,49 @@ def test_fetch_and_clone_causes_validate_against_error_json(code: str, cause: st
     validate("wtctl/cli/error.json", WtctlError(code, "m", details={"cause": cause}).to_object())
 
 
+@pytest.mark.parametrize("code", ["fetch_failed", "clone_failed"])
+@pytest.mark.parametrize(
+    ("operation", "setting", "seconds"),
+    [
+        ("clone", "clone_timeout", 1800),
+        ("mirror refresh", "network_timeout", 120),
+        ("default-branch listing", "network_timeout", 1),
+        ("tree fetch", "clone_timeout", 1800),
+        ("throwaway fetch", "network_timeout", 120),
+    ],
+)
+def test_emitted_timeout_errors_validate_against_error_json(
+    code: str, operation: str, setting: str, seconds: int
+) -> None:
+    from tests.test_hardgit import res
+    from wtctl.hardgit import classify_fetch, outcome_error
+
+    t = res(-9, timed_out=True)
+    err = outcome_error(
+        classify_fetch(t), t, failure_code=code, operation=operation, limit=(setting, seconds)
+    )
+    assert err is not None
+    obj = err.to_object()
+    assert obj["error"]["details"] == {
+        "cause": "timeout",
+        "operation": operation,
+        "limit_setting": setting,
+        "limit_seconds": seconds,
+    }
+    validate("wtctl/cli/error.json", obj)
+
+
+@pytest.mark.parametrize(
+    "bad", [{"limit_setting": "bogus"}, {"limit_seconds": 0}, {"limit_seconds": "5"}]
+)
+def test_malformed_timeout_details_are_rejected_by_error_json(bad: dict[str, object]) -> None:
+    details = {"cause": "timeout", "operation": "clone", "limit_setting": "clone_timeout",
+               "limit_seconds": 5, **bad}  # fmt: skip
+    obj = {"error": {"code": "clone_failed", "message": "m", "details": details}}
+    with pytest.raises(ValidationError):
+        validate("wtctl/cli/error.json", obj)
+
+
 @pytest.mark.parametrize(
     ("code", "cause"),
     [("clone_failed", "prune_incomplete"), ("fetch_failed", "bogus"), ("clone_failed", "bogus")],
