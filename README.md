@@ -75,7 +75,7 @@ Global flags: `--json`, `--config`, `--verbose`, `--quiet`, `--dry-run`, `--yes`
 
 ## Exit codes
 
-The reserved awkit codes only (0, 1, 2, 10, 11, 12, 13, 20, 21; no tool-specific codes); refusal reasons `dirty`, `unpushed`, `repo_config_changed`, `branch_in_use`, `branch_exists`, `path_exists`, `in_use`, `held`, `unlinked`, `not_owned`, `main_worktree`, `locked`. See [Exit codes](docs/interface.md#exit-codes) and [Errors](docs/interface.md#errors).
+The reserved awkit codes only (0, 1, 2, 10, 11, 12, 13, 20, 21; no tool-specific codes); refusal reasons `dirty`, `unpushed` (`unmerged` in local mode), `repo_config_changed`, `branch_in_use`, `branch_exists`, `path_exists`, `in_use`, `held`, `unlinked`, `not_owned`, `main_worktree`, `locked`. See [Exit codes](docs/interface.md#exit-codes) and [Errors](docs/interface.md#errors).
 
 ## Config, hooks and environment
 
