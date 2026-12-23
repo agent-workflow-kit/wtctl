@@ -53,6 +53,8 @@ wait=${WTCTL_HOOK_LEASE_WAIT:-20s}
 duration "$wait" || fail 2 error usage 'WTCTL_HOOK_LEASE_WAIT must be a duration such as 20s'
 
 payload=$(cat) || fail 2 error usage 'cannot read the payload'
+# The single-quoted text below is Python source (a comment in it mentions "$(...)"), not shell.
+# shellcheck disable=SC2016
 path=$(printf '%s' "$payload" | python3 -I -c '
 import json, sys
 try:
