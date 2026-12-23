@@ -227,3 +227,8 @@ def test_render_path_refuses_128_two_byte_characters() -> None:
     # 256 UTF-8 bytes: refused (non-ASCII, and over the limit either way)
     with pytest.raises(ValueError, match="last path component"):
         _render("{root}/" + "\u00e9" * 128)
+
+
+def test_render_path_refuses_a_lone_surrogate_without_a_codec_error() -> None:
+    with pytest.raises(ValueError, match="not usable"):
+        _render("{root}/\ud800")

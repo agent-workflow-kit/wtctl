@@ -600,6 +600,7 @@ def test_golden_json_shape(w: CW, capsys) -> None:  # noqa: ANN001
         "{root}/.{name}",
         "{root}/example.test/org/x/\u00e9{name}",
         "{root}/{name}" + "\u00e9" * 300,
+        "{root}/" + "a" * 255 + "{name}",  # over the 255-byte limit once a name is added
     ],
 )
 @pytest.mark.parametrize("dry", [False, True])

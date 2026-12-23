@@ -6,7 +6,6 @@ name grammar, so it is a single safe path component.
 
 from __future__ import annotations
 
-import os
 import posixpath
 import re
 from collections.abc import Iterator
@@ -101,15 +100,17 @@ def _check_admin_name(path: str) -> None:
     """Refuse a path whose last component cannot become an admin entry name wtctl accepts: git
     names the entry after it, and create would otherwise fail after ``git worktree add``."""
     last = posixpath.basename(path)
-    if len(os.fsencode(last)) > _MAX_COMPONENT_BYTES:
-        raise ValueError(
-            f"the last path component is {len(os.fsencode(last))} bytes: it must be at most "
-            f"{_MAX_COMPONENT_BYTES} bytes (255 bytes is the longest name a file system holds)"
-        )
     entry = _GIT_REPLACED.sub("-", last)
     if not ADMIN_NAME.fullmatch(entry):
         raise ValueError(
             f"the last path component {last!r} is not usable: it must begin with an ASCII letter "
             "or digit and hold only ASCII letters, digits, '.', '_' and '-' (git replaces "
             "whitespace, control characters and ~ ^ : ? * [ \\ with '-')"
+        )
+    # only an ASCII name reaches here, so its length in characters is its length in bytes (and
+    # os.fsencode, which raises on a lone surrogate, is never needed)
+    if len(last) > _MAX_COMPONENT_BYTES:
+        raise ValueError(
+            f"the last path component is {len(last)} bytes: it must be at most "
+            f"{_MAX_COMPONENT_BYTES} bytes (255 bytes is the longest name a file system holds)"
         )
