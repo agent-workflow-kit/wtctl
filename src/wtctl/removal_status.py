@@ -207,6 +207,10 @@ class Status:
             return None, None
         if self.record["remote"] is None:
             return None, None
+        if getattr(self.ctx.args, "no_refresh", False):
+            self.warnings.append("the mirror refresh was skipped: --no-refresh")
+            self.checks["fetch"] = {"status": "skipped", "details": []}
+            return None, None
         try:
             mirror = self.mirror_for()
             lease = self.state.lease(mirror.lease_name, wait=FETCH_LEASE_WAIT)

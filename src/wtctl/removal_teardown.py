@@ -250,7 +250,7 @@ class Teardown:
         try:
             decl = parse_declaration(COMMITTED_NAME, data)
             check_token_names(decl, self.config.token_envs)
-            check_lease_wait(decl, self.config.lease_wait_s)
+            check_lease_wait(decl, self.config.declared_lease_wait_s)
         except SetupError as exc:
             raise _Invalid(exc.message) from None
         except ValueError as exc:

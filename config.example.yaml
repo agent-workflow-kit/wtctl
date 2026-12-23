@@ -42,6 +42,7 @@ network_timeout: 120s
 clone_timeout: 30m
 # How long a command waits for a lease another wtctl process holds before it
 # exits busy (12), or, for reconcile and prune, already_running.
+# Overridden by WTCTL_LEASE_WAIT, then by the per-call flag --lease-wait.
 lease_wait: 10m
 
 # Per git host: URL template and HTTPS token source. wtctl never uses git
